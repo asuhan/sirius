@@ -885,8 +885,16 @@ class plan_builder {
           measure(arithmetic_urn, "sum", args, total, true, measures);
           return;
         }
+        // Meld adds up integers no wider than INTEGER in a BIGINT. A BIGINT's sum may need
+        // more than 64 bits, which Meld does not widen to.
+        if (args[0].type.id() == type_id::TINYINT || args[0].type.id() == type_id::SMALLINT ||
+            args[0].type.id() == type_id::INTEGER) {
+          auto const total = logical_type::make(type_id::BIGINT);
+          measure(arithmetic_urn, "sum", args, total, true, measures);
+          return;
+        }
         if (!is_float(args[0].type)) {
-          refuse("Meld does not support SUM or AVG other than of floating point or a decimal");
+          refuse("Meld does not support a SUM or AVG of BIGINT, or of other than numbers");
         }
         measure(arithmetic_urn, "sum", args, args[0].type, true, measures);
         return;

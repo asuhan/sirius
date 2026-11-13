@@ -154,14 +154,17 @@ std::optional<meld_chain::inner_join> join_of(op::sirius_physical_hash_join cons
 }
 
 /// The Meld unit running @p chain, bottom up from the operator above @p source, over each of the
-/// source's batches, and then @p aggregate if there is one. It answers at @p answer_types. A unit
-/// for @p join, which @p source then is, runs the chain over the pairs it yields.
-std::unique_ptr<meld_unit> unit_for(std::optional<meld_chain::aggregation> aggregate,
-                                    duckdb::vector<sirius::logical_type> const& answer_types,
-                                    std::vector<op::sirius_physical_operator*> const& chain,
-                                    op::sirius_physical_operator const& source,
-                                    std::string& why,
-                                    op::sirius_physical_hash_join const* join = nullptr)
+/// source's batches, and then @p aggregate if there is one. It answers at @p answer_types, or a
+/// column at its entry in @p alternate_types. A unit for @p join, which @p source then is, runs
+/// the chain over the pairs it yields.
+std::unique_ptr<meld_unit> unit_for(
+  std::optional<meld_chain::aggregation> aggregate,
+  duckdb::vector<sirius::logical_type> const& answer_types,
+  std::vector<op::sirius_physical_operator*> const& chain,
+  op::sirius_physical_operator const& source,
+  std::string& why,
+  op::sirius_physical_hash_join const* join                          = nullptr,
+  std::vector<std::optional<cudf::data_type>> const& alternate_types = {})
 {
   meld_chain links;
   if (join) {
@@ -227,9 +230,17 @@ std::unique_ptr<meld_unit> unit_for(std::optional<meld_chain::aggregation> aggre
     }
     wanted_types.push_back(*cudf_type);
   }
-  if (unit->answer_types() != wanted_types) {
+  auto const& answered = unit->answer_types();
+  if (answered.size() != wanted_types.size()) {
     why = "Meld answers at other types than Sirius's";
     return nullptr;
+  }
+  for (std::size_t column = 0; column < answered.size(); ++column) {
+    if (answered[column] != wanted_types[column] &&
+        (column >= alternate_types.size() || answered[column] != alternate_types[column])) {
+      why = "Meld answers at other types than Sirius's";
+      return nullptr;
+    }
   }
   return unit;
 }
@@ -356,13 +367,17 @@ void place_aggregate(duckdb::unique_ptr<op::sirius_physical_operator>& slot,
   std::string why;
   std::unique_ptr<meld_unit> unit;
   if (auto partial = partial_of(aggregate, why)) {
-    if (!plain(aggregate)) {
-      // After partial_of, so that what Meld does not support is the reason given: an integer
-      // sum, for one, makes the aggregate's partials come in two carriers.
+    // A wide integer SUM's partials may be either of two carriers, which Meld can answer in.
+    if (aggregate.has_physical_overrides() || !aggregate.deferred_output().empty()) {
       why = "it holds its columns in other carriers";
     } else {
-      unit = unit_for(
-        std::move(partial->aggregation), partial->types, chain->steps, *chain->source, why);
+      unit = unit_for(std::move(partial->aggregation),
+                      partial->types,
+                      chain->steps,
+                      *chain->source,
+                      why,
+                      nullptr,
+                      aggregate.get_alternate_physical_types());
     }
   }
   if (!unit) {

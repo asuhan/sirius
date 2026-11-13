@@ -530,8 +530,19 @@ TEST_CASE_METHOD(MeldUnitsFixture,
 }
 
 TEST_CASE_METHOD(MeldUnitsFixture,
-                 "Meld does not support an integer sum",
+                 "Meld runs a grouped sum of integers in 64 bits",
                  "[meld_units][integration]")
+{
+  run_ok(
+    "CREATE TABLE wide AS SELECT (i % 7)::INTEGER AS k, (2000000000 - i)::INTEGER AS v "
+    "FROM range(200000) t(i);");
+  compare_in_meld("SELECT k, sum(v), avg(v) FROM wide WHERE v % 3 > 0 GROUP BY k ORDER BY k");
+}
+
+TEST_CASE_METHOD(
+  MeldUnitsFixture,
+  "Meld does not support an ungrouped sum of integers, which Sirius holds in 128 bits",
+  "[meld_units][integration]")
 {
   compare_without_meld("SELECT sum(l_quantity::INTEGER) FROM lineitem WHERE l_discount > 0.03");
   compare_without_meld(
@@ -555,6 +566,15 @@ TEST_CASE_METHOD(MeldUnitsFixture,
   auto result = con->Query("SELECT count(*) FROM narrowed WHERE x < 0 OR CAST(x AS TINYINT) = 1");
   REQUIRE(result->HasError());
   CHECK_THAT(result->GetError(), Catch::Matchers::ContainsSubstring("out of range"));
+}
+
+TEST_CASE_METHOD(MeldUnitsFixture,
+                 "Meld does not support a sum of BIGINT",
+                 "[meld_units][integration]")
+{
+  compare_without_meld(
+    "SELECT l_linenumber, sum(l_orderkey) FROM lineitem GROUP BY l_linenumber "
+    "ORDER BY l_linenumber");
 }
 
 TEST_CASE_METHOD(MeldUnitsFixture,

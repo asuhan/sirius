@@ -68,9 +68,8 @@ queries:
       - [PROJECTION, "Meld is not offered it"]
       - [UNGROUPED_AGGREGATE, "its input is not filters and projections over a table scan"]
   Q12:
-    in_meld: [FILTER, HASH_JOIN, PROJECTION]
-    with_sirius:
-      - [HASH_GROUP_BY, "it holds its columns in other carriers"]
+    in_meld: [FILTER, HASH_GROUP_BY, HASH_JOIN, PROJECTION]
+    with_sirius: []
   Q13:
     in_meld: []
     with_sirius:

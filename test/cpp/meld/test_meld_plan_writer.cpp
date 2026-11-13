@@ -27,6 +27,7 @@
 #include <cudf/null_mask.hpp>
 #include <cudf/strings/strings_column_view.hpp>
 #include <cudf/table/table.hpp>
+#include <cudf/unary.hpp>
 #include <cudf/utilities/default_stream.hpp>
 #include <cudf/utilities/memory_resource.hpp>
 
@@ -486,14 +487,14 @@ TEST_CASE("write_meld_plan says why it refuses a decimal literal of another scal
   CHECK(why.find("decimal literal of scale 1") != std::string::npos);
 }
 
-TEST_CASE("write_meld_plan does not hand Meld an integer sum", "[meld_plan_writer]")
+TEST_CASE("write_meld_plan does not hand Meld a sum of BIGINT", "[meld_plan_writer]")
 {
   sirius::meld::meld_chain chain;
-  chain.input_types = {logical_type::make(type_id::INTEGER)};
+  chain.input_types = {logical_type::make(type_id::BIGINT)};
   chain.aggregate   = {{}, {{kind::sum, 0}}};
   std::string why;
   CHECK_FALSE(sirius::meld::write_meld_plan(chain, why));
-  CHECK(why.find("floating point") != std::string::npos);
+  CHECK(why.find("BIGINT") != std::string::npos);
 }
 
 TEST_CASE("write_meld_plan does not hand Meld a physical carrier", "[meld_plan_writer]")
@@ -560,6 +561,42 @@ TEST_CASE("write_meld_plan writes a grouped aggregate that Meld runs", "[meld_pl
   }
   CHECK(groups == std::map<std::optional<std::int64_t>, group>{
                     {7, {5.5, 3, 4.0}}, {3, {2.0, 1, 2.0}}, {std::nullopt, {24.0, 2, 16.0}}});
+}
+
+TEST_CASE("write_meld_plan writes a grouped sum of integers that adds up in 64 bits",
+          "[meld_plan_writer]")
+{
+  // SELECT k, sum(x) GROUP BY k, over (x, k), x an INTEGER.
+  sirius::meld::meld_chain chain;
+  chain.input_types = {logical_type::make(type_id::INTEGER), logical_type::make(type_id::BIGINT)};
+  chain.aggregate   = {{1}, {{kind::sum, 0}}};
+  std::string why;
+  auto plan = sirius::meld::write_meld_plan(chain, why);
+  INFO(why);
+  REQUIRE(plan);
+  auto unit = sirius::meld::meld_unit::check(plan->text, plan->column_names, why);
+  INFO(plan->text);
+  INFO(why);
+  REQUIRE(unit);
+  auto const i64_type = cudf::data_type{cudf::type_id::INT64};
+  CHECK(unit->answer_types() == std::vector<cudf::data_type>{i64_type, i64_type});
+
+  auto const stream = cudf::get_default_stream();
+  auto x            = cudf::cast(longs({2000000000, 2000000000, std::nullopt, 5})->view(),
+                      cudf::data_type{cudf::type_id::INT32},
+                      stream);
+  auto k            = longs({1, 1, 1, 2});
+  cudf::table_view batch({x->view(), k->view()});
+  auto answer = unit->run(batch, stream, cudf::get_current_device_resource_ref());
+
+  auto keys = host_values<std::int64_t>(answer->view().column(0));
+  auto sums = host_values<std::int64_t>(answer->view().column(1));
+  std::map<std::optional<std::int64_t>, std::optional<std::int64_t>> groups;
+  for (std::size_t row = 0; row < keys.size(); ++row) {
+    groups[keys[row]] = sums[row];
+  }
+  CHECK(groups == std::map<std::optional<std::int64_t>, std::optional<std::int64_t>>{
+                    {1, 4000000000}, {2, 5}});
 }
 
 TEST_CASE("write_meld_plan does not hand Meld a floating point key", "[meld_plan_writer]")
