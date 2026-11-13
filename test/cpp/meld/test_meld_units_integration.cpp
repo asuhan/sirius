@@ -569,6 +569,37 @@ TEST_CASE_METHOD(MeldUnitsFixture,
 }
 
 TEST_CASE_METHOD(MeldUnitsFixture,
+                 "Meld runs decimal arithmetic DuckDB caps at 38 digits",
+                 "[meld_units][integration]")
+{
+  // 100.00 * DECIMAL(36,8) could come to 41 digits, and so is a DECIMAL(38,10) that is checked,
+  // as is adding 0.5 to it.
+  run_ok(
+    "CREATE TABLE wide_decimals AS SELECT (i * 0.0001)::DECIMAL(18, 4) AS d "
+    "FROM range(200000) t(i);");
+  compare_in_meld(
+    "SELECT d, 100.00 * (d * d), 100.00 * (d * d) + 0.5 FROM wide_decimals WHERE d > 1 "
+    "ORDER BY d");
+}
+
+TEST_CASE_METHOD(MeldUnitsFixture,
+                 "Meld leaves DuckDB to raise a decimal overflow",
+                 "[meld_units][integration]")
+{
+  // 10^13 squared, times 100.00, is 10^28 at a scale of 10: 39 digits.
+  run_ok(
+    "CREATE TABLE huge_decimals AS SELECT "
+    "(CASE WHEN i = 777 THEN 10000000000000 ELSE i END)::DECIMAL(18, 4) AS d "
+    "FROM range(200000) t(i);");
+  run_ok("SET enable_duckdb_fallback = true;");
+  auto const before = sirius::meld::meld_unit::runs_overflowed();
+  auto result       = con->Query("SELECT 100.00 * (d * d) FROM huge_decimals WHERE d > 0");
+  REQUIRE(result->HasError());
+  CHECK_THAT(result->GetError(), Catch::Matchers::ContainsSubstring("Overflow"));
+  CHECK(sirius::meld::meld_unit::runs_overflowed() > before);
+}
+
+TEST_CASE_METHOD(MeldUnitsFixture,
                  "Meld does not support a sum of BIGINT",
                  "[meld_units][integration]")
 {

@@ -199,6 +199,10 @@ class meld_unit {
   /// How many join tables build() has built for every unit in this process.
   static std::uint64_t tables_built();
 
+  /// How many runs of every unit in this process an arithmetic overflowed, leaving the query to
+  /// DuckDB.
+  static std::uint64_t runs_overflowed();
+
   /// How many times a unit in this process has parsed its plan: once at check(), and again only
   /// for a run that starts while every copy parsed before is in use.
   static std::uint64_t plans_parsed();

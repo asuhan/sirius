@@ -21,6 +21,7 @@
 #include "cudf/bitmask_buffer.hpp"
 #include "meld/meld_plan_writer.hpp"
 #include "meld/meld_unit.hpp"
+#include "sirius/exception.hpp"
 
 #include <cudf/column/column_factories.hpp>
 #include <cudf/copying.hpp>
@@ -485,6 +486,54 @@ TEST_CASE("write_meld_plan says why it refuses a decimal literal of another scal
   std::string why;
   CHECK_FALSE(sirius::meld::write_meld_plan(chain, why));
   CHECK(why.find("decimal literal of scale 1") != std::string::npos);
+}
+
+TEST_CASE("write_meld_plan writes a decimal product capped at 38 digits that Meld checks",
+          "[meld_plan_writer]")
+{
+  // SELECT 100.00 * x, over x of DECIMAL(38,4): DuckDB caps the product's 43 digits at 38.
+  auto const wide = logical_type::make_decimal(38, 4);
+  std::vector<std::unique_ptr<ast::node>> factors;
+  factors.push_back(std::make_unique<ast::node>(
+    ast::constant(sirius::value{sirius::decimal32{10000, 2}}, logical_type::make_decimal(5, 2))));
+  factors.push_back(ref(0, wide));
+  ast::node scaled(ast::function_call(
+    sirius::function_id::mul, std::move(factors), logical_type::make_decimal(38, 6)));
+  sirius::meld::meld_chain chain;
+  chain.input_types = {wide};
+  chain.steps.emplace_back(sirius::meld::meld_chain::projection{{&scaled}});
+  std::string why;
+  auto plan = sirius::meld::write_meld_plan(chain, why);
+  INFO(why);
+  REQUIRE(plan);
+  auto unit = sirius::meld::meld_unit::check(plan->text, plan->column_names, why);
+  INFO(plan->text);
+  INFO(why);
+  REQUIRE(unit);
+  CHECK(unit->answer_types() ==
+        std::vector<cudf::data_type>{cudf::data_type{cudf::type_id::DECIMAL128, -6}});
+
+  auto const stream = cudf::get_default_stream();
+  auto run_over     = [&](std::vector<__int128_t> const& unscaled) {
+    auto x = cudf::make_fixed_point_column(cudf::data_type{cudf::type_id::DECIMAL128, -4},
+                                           static_cast<cudf::size_type>(unscaled.size()));
+    cudaMemcpy(x->mutable_view().data<__int128_t>(),
+               unscaled.data(),
+               unscaled.size() * sizeof(__int128_t),
+               cudaMemcpyHostToDevice);
+    cudf::table_view batch({x->view()});
+    return unit->run(batch, stream, cudf::get_current_device_resource_ref());
+  };
+  __int128_t const ten_to_32 = __int128_t{10000000000000000} * 10000000000000000;
+
+  // 32 digits times 100.00 is 36, which fit.
+  auto answer = run_over({123456, -(ten_to_32 - 1)});
+  CHECK(
+    host_values<__int128_t>(answer->view().column(0)) ==
+    std::vector<std::optional<__int128_t>>{__int128_t{123456} * 10000, -(ten_to_32 - 1) * 10000});
+
+  // 38 digits times 100.00 come to 42, which do not, and DuckDB raises the overflow.
+  CHECK_THROWS_AS(run_over({1, ten_to_32 * 100000}), sirius::not_implemented_exception);
 }
 
 TEST_CASE("write_meld_plan does not hand Meld a sum of BIGINT", "[meld_plan_writer]")
