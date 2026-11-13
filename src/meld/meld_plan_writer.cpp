@@ -677,19 +677,18 @@ class plan_builder {
     // DuckDB. A decimal result is typed wide enough for its operands, so it does not overflow,
     // unless DuckDB capped it and checks it: a product of operands of up to 18 digits at 18, which
     // Meld checks as DuckDB does, as it checks any result typed narrower than its operands; or a
-    // result at 38, which stays on Sirius. Division is of floating point only, which divides by
-    // zero as IEEE 754 says, as cuDF does and as DuckDB does with ieee_floating_point_ops on, its
-    // default. With it off DuckDB answers NULL; Sirius does not read the setting.
+    // result at 38, which Meld checks too, a run it overflows falling back to DuckDB. Division is
+    // of floating point only, which divides by zero as IEEE 754 says, as cuDF does and as DuckDB
+    // does with ieee_floating_point_ops on, its default. With it off DuckDB answers NULL; Sirius
+    // does not read the setting.
     static std::map<sirius::function_id, char const*> const names = {
       {sirius::function_id::add, "add"},
       {sirius::function_id::sub, "subtract"},
       {sirius::function_id::mul, "multiply"},
       {sirius::function_id::div, "divide"},
     };
-    auto found = names.find(fn.function());
-    bool const decimal =
-      is_decimal(fn.return_type()) && fn.function() != sirius::function_id::div &&
-      fn.return_type().decimal_precision() < logical_type::decimal_max_precision_int128;
+    auto found         = names.find(fn.function());
+    bool const decimal = is_decimal(fn.return_type()) && fn.function() != sirius::function_id::div;
     if (found == names.end() || fn.arguments().size() != 2 ||
         !(is_float(fn.return_type()) || decimal)) {
       refuse("Meld does not support the function {}",

@@ -83,6 +83,7 @@ std::atomic<std::uint64_t> rows_answered_so_far{0};
 std::atomic<std::uint64_t> columns_read_encoded_so_far{0};
 std::atomic<std::uint64_t> plans_parsed_so_far{0};
 std::atomic<std::uint64_t> tables_built_so_far{0};
+std::atomic<std::uint64_t> runs_overflowed_so_far{0};
 
 void register_once()
 {
@@ -103,6 +104,7 @@ class session {
     _handler.emplace(&_context, [this](mlir::Diagnostic& diagnostic) {
       if (!_diagnostics.empty()) { _diagnostics += "\n"; }
       _diagnostics += diagnostic.str();
+      _overflowed |= diagnostic.str() == mlir::meld::overflowError;
       for (mlir::Diagnostic const& note : diagnostic.getNotes()) {
         _diagnostics += "\n  note: " + note.str();
       }
@@ -116,7 +118,14 @@ class session {
   }
 
   /// Forgets what earlier calls in this session said, for the next one to say its own.
-  void clear() { _diagnostics.clear(); }
+  void clear()
+  {
+    _diagnostics.clear();
+    _overflowed = false;
+  }
+
+  /// Whether a run failed because an arithmetic of the query overflowed.
+  [[nodiscard]] bool overflowed() const { return _overflowed; }
 
   mlir::MLIRContext& context() { return _context; }
 
@@ -131,6 +140,7 @@ class session {
 
   mlir::MLIRContext _context;
   std::string _diagnostics;
+  bool _overflowed = false;
   std::optional<mlir::ScopedDiagnosticHandler> _handler;
 };
 
@@ -766,6 +776,12 @@ std::unique_ptr<cudf::table> run_bound(session& session,
   }();
   if (mlir::failed(answers)) {
     memory.rethrow_out_of_memory();
+    // DuckDB raises the query's overflow error as it words it.
+    if (session.overflowed()) {
+      runs_overflowed_so_far.fetch_add(1, std::memory_order_relaxed);
+      throw not_implemented_exception("Meld: {}; falling back to DuckDB",
+                                      mlir::meld::overflowError.str());
+    }
     throw internal_exception(session.why("Meld could not run the plan"));
   }
   auto const& answer = answers->front();
@@ -997,6 +1013,11 @@ std::uint64_t meld_unit::plans_parsed()
 std::uint64_t meld_unit::tables_built()
 {
   return tables_built_so_far.load(std::memory_order_relaxed);
+}
+
+std::uint64_t meld_unit::runs_overflowed()
+{
+  return runs_overflowed_so_far.load(std::memory_order_relaxed);
 }
 
 }  // namespace sirius::meld
