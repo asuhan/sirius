@@ -152,11 +152,12 @@ class plan_builder {
     _root = mlir::meld::RootOp::create(_builder, _loc, _builder.getArrayAttr({}));
     _builder.createBlock(&_root.getBody());
 
-    auto table = read_table("batch", chain.input_types, result.column_names);
+    auto table = read_table(meld_plan::batch_table, chain.input_types, result.column_names);
     if (chain.join) {
-      table = build_join(*chain.join,
-                         table,
-                         read_table("build", chain.join->build_types, result.build_column_names));
+      table = build_join(
+        *chain.join,
+        table,
+        read_table(meld_plan::build_table, chain.join->build_types, result.build_column_names));
     }
 
     for (auto const& step : chain.steps) {
@@ -214,7 +215,7 @@ class plan_builder {
       mlir::meld::NamedTableOp::create(_builder,
                                        _loc,
                                        mlir::meld::RelationType::get(&_context, field_types),
-                                       strings({"sirius", name}),
+                                       strings({name}),
                                        strings(column_names));
     return {table, types};
   }
@@ -797,55 +798,66 @@ class plan_builder {
   }
 
   /// What @p join yields of @p probe and @p build, as the columns it yields of them. An inner join
-  /// is the pairs its conditions hold of; every other kind is a `meld.join`.
+  /// is the pairs its conditions hold of; every other kind is a `meld.join`, of a right kind the
+  /// left kind with the sides swapped.
   relation build_join(meld_chain::batch_join const& join,
                       relation const& probe,
                       relation const& build)
   {
     using kind             = meld_chain::join_kind;
     auto const probe_width = probe.types.size();
-    auto both_types        = probe.types;
-    both_types.insert(both_types.end(), build.types.begin(), build.types.end());
+    auto const build_width = build.types.size();
+    bool const right       = join.kind == kind::right || join.kind == kind::right_semi;
+    // Where the batch's fields and the build's stand among the pairs' fields.
+    auto const probe_at = right ? build_width : 0;
+    auto const build_at = right ? 0 : probe_width;
+    auto const& first   = right ? build : probe;
+    auto const& second  = right ? probe : build;
+    auto both_types     = first.types;
+    both_types.insert(both_types.end(), second.types.begin(), second.types.end());
     std::vector<mlir::Type> both_fields(
-      mlir::cast<mlir::meld::RelationType>(probe.ir.getType()).getFieldTypes());
-    auto const build_fields =
-      mlir::cast<mlir::meld::RelationType>(build.ir.getType()).getFieldTypes();
-    both_fields.insert(both_fields.end(), build_fields.begin(), build_fields.end());
+      mlir::cast<mlir::meld::RelationType>(first.ir.getType()).getFieldTypes());
+    auto const second_fields =
+      mlir::cast<mlir::meld::RelationType>(second.ir.getType()).getFieldTypes();
+    both_fields.insert(both_fields.end(), second_fields.begin(), second_fields.end());
 
     mlir::Value matched;
     mlir::Region* condition_region = nullptr;
     if (join.kind == kind::inner) {
-      auto paired      = mlir::meld::CrossJoinOp::create(_builder, _loc, probe.ir, build.ir);
+      auto paired      = mlir::meld::CrossJoinOp::create(_builder, _loc, first.ir, second.ir);
       auto filter      = mlir::meld::FilterOp::create(_builder, _loc, paired);
       matched          = filter;
       condition_region = &filter.getCondition();
     } else {
-      auto const meld_kind = join.kind == kind::left   ? mlir::meld::JoinKind::Left
-                             : join.kind == kind::semi ? mlir::meld::JoinKind::LeftSemi
-                             : join.kind == kind::anti ? mlir::meld::JoinKind::LeftAnti
-                                                       : mlir::meld::JoinKind::LeftMark;
-      auto joined      = mlir::meld::JoinOp::create(_builder, _loc, meld_kind, probe.ir, build.ir);
+      auto const meld_kind =
+        join.kind == kind::left || join.kind == kind::right        ? mlir::meld::JoinKind::Left
+        : join.kind == kind::semi || join.kind == kind::right_semi ? mlir::meld::JoinKind::LeftSemi
+        : join.kind == kind::anti                                  ? mlir::meld::JoinKind::LeftAnti
+                                                                   : mlir::meld::JoinKind::LeftMark;
+      auto joined      = mlir::meld::JoinOp::create(_builder, _loc, meld_kind, first.ir, second.ir);
       matched          = joined;
       condition_region = &joined.getCondition();
     }
     {
       mlir::OpBuilder::InsertionGuard guard(_builder);
       open_region(*condition_region, both_fields, both_types);
-      std::vector<value> const probe_scope(_scope.begin(), _scope.begin() + probe_width);
-      std::vector<value> const build_scope(_scope.begin() + probe_width, _scope.end());
+      std::vector<value> const probe_scope(_scope.begin() + probe_at,
+                                           _scope.begin() + probe_at + probe_width);
+      std::vector<value> const build_scope(_scope.begin() + build_at,
+                                           _scope.begin() + build_at + build_width);
       std::vector<value> holds;
       bool hashed = false;
       for (auto const* condition : join.conditions) {
-        _scope     = probe_scope;
-        auto left  = emit(*condition->left);
-        _scope     = build_scope;
-        auto right = emit(*condition->right);
+        _scope           = probe_scope;
+        auto left        = emit(*condition->left);
+        _scope           = build_scope;
+        auto right_value = emit(*condition->right);
         hashed |= (condition->comparison == sirius::comparison_type::equal ||
                    condition->comparison == sirius::comparison_type::not_distinct_from) &&
                   condition->left->holds<sirius::ast::reference>() &&
                   condition->right->holds<sirius::ast::reference>() && is_hashed_key(left.type) &&
-                  meld_type(left.type, false) == meld_type(right.type, false);
-        holds.push_back(comparison(condition->comparison, std::move(left), std::move(right)));
+                  meld_type(left.type, false) == meld_type(right_value.type, false);
+        holds.push_back(comparison(condition->comparison, std::move(left), std::move(right_value)));
       }
       if (join.by_key && !hashed) {
         refuse("Meld hashes a join on integer, date and decimal keys only");
@@ -853,13 +865,20 @@ class plan_builder {
       mlir::meld::YieldOp::create(_builder, _loc, logical("and", holds).ir);
     }
 
-    // A semi, anti or mark join yields the batch's fields, and a mark join its mark after them.
+    // A semi, anti or mark join yields the fields of the side it keeps, and a mark join its mark
+    // after them.
     auto joined_types = both_types;
-    if (join.kind != kind::inner && join.kind != kind::left) {
+    if (join.kind == kind::semi || join.kind == kind::anti || join.kind == kind::mark) {
       if (!join.build_columns.empty()) {
         refuse("a semi, anti or mark join yields no column of the build");
       }
       joined_types.resize(probe_width);
+    }
+    if (join.kind == kind::right_semi) {
+      if (!join.probe_columns.empty()) {
+        refuse("a right semi join yields no column of the batch");
+      }
+      joined_types.resize(build_width);
     }
     if (join.kind == kind::mark) { joined_types.push_back(logical_type::make(type_id::BOOLEAN)); }
 
@@ -869,11 +888,11 @@ class plan_builder {
     std::vector<value> outputs;
     for (auto column : join.probe_columns) {
       if (column >= probe_width) { refuse("no column {} of the batch to yield", column); }
-      outputs.push_back(_scope[column]);
+      outputs.push_back(_scope[probe_at + column]);
     }
     for (auto column : join.build_columns) {
-      if (column >= build.types.size()) { refuse("no column {} of the build to yield", column); }
-      outputs.push_back(_scope[probe_width + column]);
+      if (column >= build_width) { refuse("no column {} of the build to yield", column); }
+      outputs.push_back(_scope[build_at + column]);
     }
     if (join.kind == kind::mark) { outputs.push_back(_scope.back()); }
     mlir::meld::YieldOp::create(_builder, _loc, mlir_values_of(outputs));

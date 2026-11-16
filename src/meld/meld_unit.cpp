@@ -21,6 +21,7 @@
 #include "data/data_batch_utils.hpp"
 #include "helper/numeric_narrowing.hpp"
 #include "log/logging.hpp"
+#include "meld/meld_plan_writer.hpp"
 #include "op/sirius_physical_operator.hpp"
 #include "sirius/exception.hpp"
 #include "telemetry/nvtx.hpp"
@@ -175,8 +176,19 @@ std::optional<parsed_plan> parse(session& session, std::string const& plan)
     return std::nullopt;
   }
   parsed.inputs = std::move(*inputs);
-  parsed.table  = std::move(tables->front());
-  if (tables->size() == 2) { parsed.build = std::move(tables->back()); }
+  // A right join reads the build batch first.
+  if (tables->size() == 2 && tables->front().tableName == meld_plan::build_table) {
+    std::swap(tables->front(), tables->back());
+  }
+  parsed.table = std::move(tables->front());
+  if (tables->size() == 2) {
+    if (tables->back().tableName != meld_plan::build_table) {
+      parsed.module->emitError() << "a unit that joins reads its build batch from the table '"
+                                 << meld_plan::build_table << "'";
+      return std::nullopt;
+    }
+    parsed.build = std::move(tables->back());
+  }
   return parsed;
 }
 

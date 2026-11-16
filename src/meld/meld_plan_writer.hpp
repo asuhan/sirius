@@ -47,6 +47,10 @@ struct meld_chain {
     /// Each row of the batch, and whether it is in a pair: NULL where it is in none but the
     /// conditions were NULL of one.
     mark,
+    /// Each pair, and each row of the build batch in none, its batch columns NULL.
+    right,
+    /// Each row of the build batch in a pair, once.
+    right_semi,
   };
 
   struct batch_join {
@@ -54,8 +58,9 @@ struct meld_chain {
     std::vector<sirius::logical_type> build_types;
     /// Each condition's left is over the batch and its right over the build batch.
     std::vector<sirius::join_condition const*> conditions;
-    /// The columns a join yields: these of the batch, then these of the build batch, of which a
-    /// semi, anti or mark join has none, and then a mark join's mark.
+    /// The columns a join yields: these of the batch, of which a right semi join has none, then
+    /// these of the build batch, of which a semi, anti or mark join has none, and then a mark
+    /// join's mark.
     std::vector<std::uint32_t> probe_columns;
     std::vector<std::uint32_t> build_columns;
     /// Whether Meld is to pair the rows by keys the conditions hold equal, as a hash join does,
@@ -105,6 +110,11 @@ std::optional<std::vector<meld_chain::partial>> partials_of(
   std::vector<sirius::ast::aggregate const*> const& aggregates, std::string& why);
 
 struct meld_plan {
+  /// The tables the plan names the batch and, where it joins, the build batch, which a run binds
+  /// them to.
+  static constexpr char const* batch_table = "batch";
+  static constexpr char const* build_table = "build";
+
   /// The plan as Meld's assembly, as its printer writes it.
   std::string text;
   /// The names the plan reads the batch's columns by, in the batch's order.
