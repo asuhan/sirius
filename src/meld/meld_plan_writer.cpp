@@ -265,12 +265,21 @@ class plan_builder {
   /// Opens a block of @p region with a row of @p input for arguments, which references then read.
   void open_region(mlir::Region& region, relation const& input)
   {
-    auto fields = mlir::cast<mlir::meld::RelationType>(input.ir.getType()).getFieldTypes();
+    open_region(region,
+                mlir::cast<mlir::meld::RelationType>(input.ir.getType()).getFieldTypes(),
+                input.types);
+  }
+
+  /// The same of a row of @p fields, of the Sirius @p types.
+  void open_region(mlir::Region& region,
+                   llvm::ArrayRef<mlir::Type> fields,
+                   std::vector<sirius::logical_type> const& types)
+  {
     std::vector<mlir::Location> locations(fields.size(), _loc);
     auto* block = _builder.createBlock(&region, region.end(), fields, locations);
     _scope.clear();
     for (std::size_t i = 0; i < fields.size(); ++i) {
-      _scope.push_back({block->getArgument(i), input.types[i]});
+      _scope.push_back({block->getArgument(i), types[i]});
     }
   }
 
@@ -296,20 +305,21 @@ class plan_builder {
     return key;
   }
 
-  /// A call of the function @p key names, strict in @p args, and NULL-able where one of them is
-  /// or where @p answers_null says it answers NULL of non-NULL ones. @p enum_argument, where
-  /// there is one, is the choice the function takes before them.
+  /// A call of the function @p key names, strict in @p args unless @p null_safe, and NULL-able
+  /// where one of them is or where @p answers_null says it answers NULL of non-NULL ones.
+  /// @p enum_argument, where there is one, is the choice the function takes before them.
   value call(char const* urn,
              std::string const& key,
              std::vector<value> const& args,
              sirius::logical_type result_type,
              char const* enum_argument = nullptr,
+             bool null_safe            = false,
              bool answers_null         = false)
   {
     auto callee   = declare(urn, key);
     bool nullable = answers_null;
     for (auto const& arg : args) {
-      nullable |= arg.nullable();
+      nullable |= arg.nullable() && !null_safe;
     }
     mlir::DenseI32ArrayAttr enum_positions;
     mlir::ArrayAttr enum_values;
@@ -364,12 +374,17 @@ class plan_builder {
       {sirius::comparison_type::le, "lte"},
       {sirius::comparison_type::gt, "gt"},
       {sirius::comparison_type::ge, "gte"},
+      {sirius::comparison_type::not_distinct_from, "is_not_distinct_from"},
     };
     auto found = names.find(op);
-    if (found == names.end()) { refuse("Meld does not support IS [NOT] DISTINCT FROM"); }
+    if (found == names.end()) { refuse("Meld does not support IS DISTINCT FROM"); }
     std::vector<value> args{std::move(left), std::move(right)};
-    return call(
-      comparison_urn, key_of(found->second, args), args, logical_type::make(type_id::BOOLEAN));
+    return call(comparison_urn,
+                key_of(found->second, args),
+                args,
+                logical_type::make(type_id::BOOLEAN),
+                nullptr,
+                op == sirius::comparison_type::not_distinct_from);
   }
 
   /// A comparison of floats as DuckDB orders them, where a NaN equals a NaN and is greater than
@@ -384,7 +399,7 @@ class plan_builder {
       case comparison_type::le: return float_less(left, right, true);
       case comparison_type::gt: return float_less(right, left, false);
       case comparison_type::ge: return float_less(right, left, true);
-      default: refuse("Meld does not support IS [NOT] DISTINCT FROM");
+      default: refuse("Meld does not support IS [NOT] DISTINCT FROM of floating point");
     }
   }
 
@@ -675,7 +690,8 @@ class plan_builder {
             refuse("Meld takes the year of a date only");
           }
           // The year of an infinite date is NULL.
-          return call(datetime_urn, "extract:req_date", args, fn.return_type(), "YEAR", true);
+          return call(
+            datetime_urn, "extract:req_date", args, fn.return_type(), "YEAR", false, true);
       }
     }
 
@@ -773,22 +789,41 @@ class plan_builder {
     }
   }
 
-  /// The pairs of @p probe and @p build that @p join's conditions hold for, as the columns it
-  /// yields of them.
-  relation build_join(meld_chain::inner_join const& join,
+  /// What @p join yields of @p probe and @p build, as the columns it yields of them. An inner join
+  /// is the pairs its conditions hold of; every other kind is a `meld.join`.
+  relation build_join(meld_chain::batch_join const& join,
                       relation const& probe,
                       relation const& build)
   {
+    using kind             = meld_chain::join_kind;
     auto const probe_width = probe.types.size();
     auto both_types        = probe.types;
     both_types.insert(both_types.end(), build.types.begin(), build.types.end());
-    relation const paired{mlir::meld::CrossJoinOp::create(_builder, _loc, probe.ir, build.ir),
-                          both_types};
+    std::vector<mlir::Type> both_fields(
+      mlir::cast<mlir::meld::RelationType>(probe.ir.getType()).getFieldTypes());
+    auto const build_fields =
+      mlir::cast<mlir::meld::RelationType>(build.ir.getType()).getFieldTypes();
+    both_fields.insert(both_fields.end(), build_fields.begin(), build_fields.end());
 
-    auto filter = mlir::meld::FilterOp::create(_builder, _loc, paired.ir);
+    mlir::Value matched;
+    mlir::Region* condition_region = nullptr;
+    if (join.kind == kind::inner) {
+      auto paired      = mlir::meld::CrossJoinOp::create(_builder, _loc, probe.ir, build.ir);
+      auto filter      = mlir::meld::FilterOp::create(_builder, _loc, paired);
+      matched          = filter;
+      condition_region = &filter.getCondition();
+    } else {
+      auto const meld_kind = join.kind == kind::left   ? mlir::meld::JoinKind::Left
+                             : join.kind == kind::semi ? mlir::meld::JoinKind::LeftSemi
+                             : join.kind == kind::anti ? mlir::meld::JoinKind::LeftAnti
+                                                       : mlir::meld::JoinKind::LeftMark;
+      auto joined      = mlir::meld::JoinOp::create(_builder, _loc, meld_kind, probe.ir, build.ir);
+      matched          = joined;
+      condition_region = &joined.getCondition();
+    }
     {
       mlir::OpBuilder::InsertionGuard guard(_builder);
-      open_region(filter.getCondition(), paired);
+      open_region(*condition_region, both_fields, both_types);
       std::vector<value> const probe_scope(_scope.begin(), _scope.begin() + probe_width);
       std::vector<value> const build_scope(_scope.begin() + probe_width, _scope.end());
       std::vector<value> holds;
@@ -798,7 +833,8 @@ class plan_builder {
         auto left  = emit(*condition->left);
         _scope     = build_scope;
         auto right = emit(*condition->right);
-        hashed |= condition->comparison == sirius::comparison_type::equal &&
+        hashed |= (condition->comparison == sirius::comparison_type::equal ||
+                   condition->comparison == sirius::comparison_type::not_distinct_from) &&
                   condition->left->holds<sirius::ast::reference>() &&
                   condition->right->holds<sirius::ast::reference>() && is_hashed_key(left.type) &&
                   meld_type(left.type, false) == meld_type(right.type, false);
@@ -808,9 +844,19 @@ class plan_builder {
       mlir::meld::YieldOp::create(_builder, _loc, logical("and", holds).ir);
     }
 
-    auto project = mlir::meld::ProjectOp::create(_builder, _loc, paired.ir.getType(), filter);
+    // A semi, anti or mark join yields the batch's fields, and a mark join its mark after them.
+    auto joined_types = both_types;
+    if (join.kind != kind::inner && join.kind != kind::left) {
+      if (!join.build_columns.empty()) {
+        refuse("a semi, anti or mark join yields no column of the build");
+      }
+      joined_types.resize(probe_width);
+    }
+    if (join.kind == kind::mark) { joined_types.push_back(logical_type::make(type_id::BOOLEAN)); }
+
+    auto project = mlir::meld::ProjectOp::create(_builder, _loc, matched.getType(), matched);
     mlir::OpBuilder::InsertionGuard guard(_builder);
-    open_region(project.getExpressions(), {filter, both_types});
+    open_region(project.getExpressions(), {matched, joined_types});
     std::vector<value> outputs;
     for (auto column : join.probe_columns) {
       if (column >= probe_width) { refuse("no column {} of the batch to yield", column); }
@@ -820,6 +866,7 @@ class plan_builder {
       if (column >= build.types.size()) { refuse("no column {} of the build to yield", column); }
       outputs.push_back(_scope[probe_width + column]);
     }
+    if (join.kind == kind::mark) { outputs.push_back(_scope.back()); }
     mlir::meld::YieldOp::create(_builder, _loc, mlir_values_of(outputs));
     project.getResult().setType(relation_type(outputs));
     return {project, types_of(outputs)};

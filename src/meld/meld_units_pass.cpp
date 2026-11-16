@@ -125,7 +125,7 @@ std::optional<partial_aggregate> partial_of(op::sirius_physical_grouped_aggregat
 }
 
 /// The inner join Meld runs in place of @p join, or nothing, saying why in @p why.
-std::optional<meld_chain::inner_join> join_of(op::sirius_physical_hash_join const& join,
+std::optional<meld_chain::batch_join> join_of(op::sirius_physical_hash_join const& join,
                                               std::string& why)
 {
   if (join.join_type != duckdb::JoinType::INNER) {
@@ -138,7 +138,7 @@ std::optional<meld_chain::inner_join> join_of(op::sirius_physical_hash_join cons
       return std::nullopt;
     }
   }
-  meld_chain::inner_join pairing;
+  meld_chain::batch_join pairing;
   auto const& build_types = join.children[1]->types;
   pairing.build_types.assign(build_types.begin(), build_types.end());
   for (auto const& condition : join.conditions) {

@@ -29,17 +29,33 @@
 namespace sirius::meld {
 
 /**
- * @brief A run of Sirius operators to hand to Meld: an inner join of a batch to a build batch, if
- * the run starts with one, filters and projections over what it yields, bottom up, and the
- * aggregate they feed, grouped or not, if they feed one.
+ * @brief A run of Sirius operators to hand to Meld: a join of a batch to a build batch, if the run
+ * starts with one, filters and projections over what it yields, bottom up, and the aggregate they
+ * feed, grouped or not, if they feed one.
  */
 struct meld_chain {
-  /// Pairs each row of the batch with the rows of the build batch the conditions hold for.
-  struct inner_join {
+  /// Which rows a join yields, of the batch's and the build batch's the conditions hold for.
+  enum class join_kind {
+    /// Each pair.
+    inner,
+    /// Each pair, and each row of the batch in none, its build columns NULL.
+    left,
+    /// Each row of the batch in a pair, once.
+    semi,
+    /// Each row of the batch in none.
+    anti,
+    /// Each row of the batch, and whether it is in a pair: NULL where it is in none but the
+    /// conditions were NULL of one.
+    mark,
+  };
+
+  struct batch_join {
+    join_kind kind = join_kind::inner;
     std::vector<sirius::logical_type> build_types;
     /// Each condition's left is over the batch and its right over the build batch.
     std::vector<sirius::join_condition const*> conditions;
-    /// The columns a pair yields: these of the batch, then these of the build batch.
+    /// The columns a join yields: these of the batch, then these of the build batch, of which a
+    /// semi, anti or mark join has none, and then a mark join's mark.
     std::vector<std::uint32_t> probe_columns;
     std::vector<std::uint32_t> build_columns;
   };
@@ -69,7 +85,7 @@ struct meld_chain {
   };
 
   std::vector<sirius::logical_type> input_types;
-  std::optional<inner_join> join;
+  std::optional<batch_join> join;
   std::vector<step> steps;
   /// None for a chain that answers the rows its last step yields.
   std::optional<aggregation> aggregate;

@@ -13,20 +13,16 @@ queries:
     in_meld: [HASH_GROUP_BY, PROJECTION, PROJECTION, PROJECTION]
     with_sirius: []
   Q02:
-    in_meld: [HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
+    in_meld: [HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION, PROJECTION]
     with_sirius:
       - [HASH_GROUP_BY, "its input is not filters and projections over a table scan"]
-      - [HASH_JOIN, "Meld does not support IS [NOT] DISTINCT FROM"]
-      - [PROJECTION, "Meld does not support feeding a CTE"]
       - [PROJECTION, "Meld is not offered it"]
       - [PROJECTION, "Meld is not offered it"]
       - [PROJECTION, "Meld is not offered it"]
   Q02_parquet:
-    in_meld: [HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION]
+    in_meld: [HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
     with_sirius:
       - [HASH_GROUP_BY, "its input is not filters and projections over a table scan"]
-      - [HASH_JOIN, "Meld does not support IS [NOT] DISTINCT FROM"]
-      - [PROJECTION, "Meld does not support feeding a CTE"]
       - [PROJECTION, "Meld is not offered it"]
       - [PROJECTION, "Meld is not offered it"]
   Q03:
@@ -99,11 +95,9 @@ queries:
       - [HASH_JOIN, "Meld does not support a MARK join"]
       - [PROJECTION, "the aggregate above it stays with Sirius"]
   Q17:
-    in_meld: [HASH_JOIN, PROJECTION, PROJECTION, PROJECTION]
+    in_meld: [HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION, PROJECTION, PROJECTION]
     with_sirius:
       - [HASH_GROUP_BY, "its input is not filters and projections over a table scan"]
-      - [HASH_JOIN, "Meld does not support IS [NOT] DISTINCT FROM"]
-      - [PROJECTION, "Meld does not support feeding a CTE"]
       - [PROJECTION, "Meld is not offered it"]
       - [PROJECTION, "Meld is not offered it"]
       - [UNGROUPED_AGGREGATE, "its input is not filters and projections over a table scan"]
@@ -114,14 +108,12 @@ queries:
     in_meld: [FILTER, FILTER, FILTER, HASH_JOIN, PROJECTION, UNGROUPED_AGGREGATE]
     with_sirius: []
   Q20:
-    in_meld: [HASH_GROUP_BY, HASH_JOIN, PROJECTION, PROJECTION]
+    in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION, PROJECTION]
     with_sirius:
       - [HASH_GROUP_BY, "its input is not filters and projections over a table scan"]
-      - [HASH_JOIN, "Meld does not support IS [NOT] DISTINCT FROM"]
       - [HASH_JOIN, "Meld does not support a RIGHT_SEMI join"]
       - [HASH_JOIN, "Meld does not support a SEMI join"]
       - [HASH_JOIN, "Meld does not support a SEMI join"]
-      - [PROJECTION, "Meld does not support feeding a CTE"]
       - [PROJECTION, "Meld is not offered it"]
       - [PROJECTION, "Meld is not offered it"]
   Q21:
