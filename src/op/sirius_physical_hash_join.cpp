@@ -2496,20 +2496,35 @@ sirius_physical_hash_join::mark_null_state sirius_physical_hash_join::resolve_ma
   // Null-safe comparisons are never UNKNOWN, so every mark is definite.
   if (mark_is_null_safe()) { return {false, true}; }
   if (_mark_build_partitioned.load(std::memory_order_acquire)) {
-    // This task holds one partition's build; a NULL key or a row in another partition still makes
-    // an unmatched mark NULL. The build PARTITION observed every build batch before any reached us.
-    if (!_build_observer_attached.load(std::memory_order_acquire)) {
-      throw std::logic_error(
-        "sirius_physical_hash_join: hash-partitioned MARK build has no build observer in "
-        "operator " +
-        std::to_string(this->get_operator_id()));
-    }
-    return {_partitioned_build_has_null.load(std::memory_order_acquire),
-            !_partitioned_build_has_rows.load(std::memory_order_acquire)};
+    return partitioned_mark_null_state();
   }
   // One slot or broadcast: this task's build is the whole build.
   return {local_build_has_null, local_build_empty};
 }
+
+sirius_physical_hash_join::mark_null_state sirius_physical_hash_join::partitioned_mark_null_state()
+  const
+{
+  // This task holds one partition's build; a NULL key or a row in another partition still makes
+  // an unmatched mark NULL. The build PARTITION observed every build batch before any reached us.
+  if (!_build_observer_attached.load(std::memory_order_acquire)) {
+    throw std::logic_error(
+      "sirius_physical_hash_join: hash-partitioned MARK build has no build observer in "
+      "operator " +
+      std::to_string(this->get_operator_id()));
+  }
+  return {_partitioned_build_has_null.load(std::memory_order_acquire),
+          !_partitioned_build_has_rows.load(std::memory_order_acquire)};
+}
+
+#ifdef SIRIUS_WITH_MELD_UNITS
+std::optional<meld::whole_build_side> sirius_physical_hash_join::meld_whole_build_side() const
+{
+  if (!mark_waits_for_whole_build()) { return std::nullopt; }
+  auto const whole = partitioned_mark_null_state();
+  return meld::whole_build_side{!whole.marks_are_definite, whole.build_has_null};
+}
+#endif
 
 void sirius_physical_hash_join::observe_partitioned_build_batch(
   cucascade::read_only_data_batch const& batch)
@@ -3402,7 +3417,7 @@ std::unique_ptr<operator_data> sirius_physical_hash_join::execute(const operator
       return std::make_unique<pipelineable_operator_data>(std::move(answers));
     }
     if (_join_mode != HASH_JOIN_MODE::BUILD_PROBE) {
-      return meld->execute(input_data, stream, batch_telemetry());
+      return meld->execute(input_data, stream, batch_telemetry(), meld_whole_build_side());
     }
   }
 #endif
@@ -3631,7 +3646,7 @@ std::unique_ptr<operator_data> sirius_physical_hash_join::execute(const operator
         if (build_space != nullptr) { slot.device_id = build_space->get_device_id(); }
         slot.kept_space  = build_space;
         slot.build_table = build_batch_ro;
-        slot.meld_table  = meld->build(build_batch_ro, stream);
+        slot.meld_table  = meld->build(build_batch_ro, stream, meld_whole_build_side());
         slot.build_state.store(BUILD_HASH_TABLE_STATE::BUILT, std::memory_order_release);
         return meld->probe(
           input_batches[0], build_batch_ro, *slot.meld_table, stream, batch_telemetry());

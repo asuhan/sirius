@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -68,6 +69,13 @@ namespace sirius::meld {
 /// The table a join pairs its build batch's rows by, which meld_unit::build() builds once for
 /// every probe batch run against that batch. Holds the device memory it was built in.
 struct meld_join_table;
+
+/// What a mark join answers by of a whole build side, for a build batch that is one part of it:
+/// whether it holds any row, and any with a NULL key.
+struct whole_build_side {
+  bool holds_rows          = false;
+  bool holds_null_key_rows = false;
+};
 
 class meld_unit {
  public:
@@ -115,24 +123,29 @@ class meld_unit {
                                                  ::cuda::stream_ref stream,
                                                  ::cuda::mr::device_resource_ref const& mr) const;
 
-  /// Runs a plan that joins over @p batch and the build batch @p build, as run() does.
-  [[nodiscard]] std::unique_ptr<cudf::table> run(cudf::table_view const& batch,
-                                                 cudf::table_view const& build,
-                                                 ::cuda::stream_ref stream,
-                                                 ::cuda::mr::device_resource_ref const& mr) const;
+  /// Runs a plan that joins over @p batch and the build batch @p build, as run() does. @p whole
+  /// is the build side @p build is one part of, where it is not all of it.
+  [[nodiscard]] std::unique_ptr<cudf::table> run(
+    cudf::table_view const& batch,
+    cudf::table_view const& build,
+    ::cuda::stream_ref stream,
+    ::cuda::mr::device_resource_ref const& mr,
+    std::optional<whole_build_side> whole = std::nullopt) const;
 
   /**
    * @brief Builds the table a plan that joins pairs @p build's rows by, for each batch run against
    * @p build to read rather than build afresh.
    *
    * Built on the GPU from the build keys there, in memory from @p mr, which has to outlast it.
-   * Throws the rmm::out_of_memory @p mr threw when Meld runs out of memory, and
-   * sirius::internal_exception otherwise.
+   * @p whole is the build side @p build is one part of, where it is not all of it. Throws the
+   * rmm::out_of_memory @p mr threw when Meld runs out of memory, and sirius::internal_exception
+   * otherwise.
    */
   [[nodiscard]] std::shared_ptr<meld_join_table const> build(
     cudf::table_view const& build,
     ::cuda::stream_ref stream,
-    ::cuda::mr::device_resource_ref const& mr) const;
+    ::cuda::mr::device_resource_ref const& mr,
+    std::optional<whole_build_side> whole = std::nullopt) const;
 
   /// Runs a plan that joins over @p batch and @p build, as run() does, reading @p table, which
   /// build() built over @p build.
@@ -163,16 +176,20 @@ class meld_unit {
 
   /**
    * @brief Runs the plan over each of @p input's batches, for the Meld operator standing in for
-   * what it computes, answering a batch for each in the memory space it came from.
+   * what it computes, answering a batch for each in the memory space it came from. Of a unit
+   * that joins, @p whole is the build side the build batch is one part of, as run() takes it.
    */
   [[nodiscard]] std::unique_ptr<op::operator_data> execute(
     op::operator_data const& input,
     ::cuda::stream_ref stream,
-    telemetry::batch_telemetry_info const& telemetry) const;
+    telemetry::batch_telemetry_info const& telemetry,
+    std::optional<whole_build_side> whole = std::nullopt) const;
 
   /// build() over a build batch on the GPU, in memory from its memory space.
   [[nodiscard]] std::shared_ptr<meld_join_table const> build(
-    cucascade::read_only_data_batch const& build, ::cuda::stream_ref stream) const;
+    cucascade::read_only_data_batch const& build,
+    ::cuda::stream_ref stream,
+    std::optional<whole_build_side> whole = std::nullopt) const;
 
   /// Answers @p probe joined to @p build through @p table, which build() built over @p build, as
   /// a batch in @p probe's memory space.

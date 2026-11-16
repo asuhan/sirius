@@ -66,6 +66,7 @@ namespace sirius {
 namespace meld {
 class meld_unit;
 struct meld_join_table;
+struct whole_build_side;
 }  // namespace meld
 
 namespace pipeline {
@@ -735,6 +736,13 @@ class sirius_physical_hash_join : public sirius_physical_partition_consumer_oper
   {
     return join_type == duckdb::JoinType::MARK && !mark_is_null_safe() && !mark_is_correlated();
   }
+  /// The global MARK null state of a hash-partitioned build, from the join-wide observation.
+  [[nodiscard]] mark_null_state partitioned_mark_null_state() const;
+#ifdef SIRIUS_WITH_MELD_UNITS
+  /// What Meld is told of the whole build side, which no task's build is all of where the marks
+  /// wait for the whole build; nothing otherwise.
+  [[nodiscard]] std::optional<meld::whole_build_side> meld_whole_build_side() const;
+#endif
   /// A null-propagating MARK on a hash-partitioned build: no probe task may run until the whole
   /// build has been observed.
   [[nodiscard]] bool mark_waits_for_whole_build() const
