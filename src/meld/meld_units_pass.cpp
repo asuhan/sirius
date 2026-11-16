@@ -337,8 +337,9 @@ bool is_scan(op::sirius_physical_operator const& op)
 /// Filters and projections over what a unit reads, bottom up, the order Meld runs them in.
 struct chain {
   std::vector<op::sirius_physical_operator*> steps;
-  /// What the unit reads the batches of: a table scan, the dynamic filter a join applies to one,
-  /// a join, or, for a unit answering rows, the merge of an aggregate's partials.
+  /// What the unit reads the batches of: a table scan, a CTE's scan, a join or what passes on its
+  /// batches, the dynamic filter a join applies to one of these, or, for a unit answering rows,
+  /// the merge of an aggregate's partials.
   op::sirius_physical_operator* source = nullptr;
 };
 
@@ -358,6 +359,31 @@ bool is_merge(op::sirius_physical_operator const& op)
          op.type == SiriusPhysicalOperatorType::MERGE_AGGREGATE;
 }
 
+/// What @p op passes on the batches of to the operator above it, a CTE its second child's, or
+/// nothing.
+op::sirius_physical_operator* passes_on(op::sirius_physical_operator& op)
+{
+  if (op.type == SiriusPhysicalOperatorType::CTE && op.children.size() == 2) {
+    return op.children[1].get();
+  }
+  return nullptr;
+}
+
+/// What makes the batches @p op passes on, @p op itself unless it passes on another's.
+op::sirius_physical_operator& rows_of(op::sirius_physical_operator& op)
+{
+  auto* at = &op;
+  while (auto* next = passes_on(*at)) {
+    at = next;
+  }
+  return *at;
+}
+
+bool is_join(op::sirius_physical_operator const& op)
+{
+  return is_hash_join(op) || is_nested_loop_join(op);
+}
+
 /// The filters and projections from @p top down to what a unit can read below them, or nothing
 /// where they end in something else. @p top may be what is read itself.
 std::optional<chain> chain_from(op::sirius_physical_operator& top, bool from_merges)
@@ -368,19 +394,23 @@ std::optional<chain> chain_from(op::sirius_physical_operator& top, bool from_mer
     found.steps.push_back(below);
     below = below->children.front().get();
   }
+  auto const dynamically_filtered = [](op::sirius_physical_operator& filtered) {
+    return plain(filtered) && (is_scan(filtered) || is_join(rows_of(filtered)));
+  };
   bool const readable =
-    is_scan(*below) || is_hash_join(*below) || is_nested_loop_join(*below) ||
-    (from_merges && is_merge(*below)) ||
+    is_scan(*below) || is_join(rows_of(*below)) ||
+    below->type == SiriusPhysicalOperatorType::CTE_SCAN || (from_merges && is_merge(*below)) ||
     (below->type == SiriusPhysicalOperatorType::DYNAMIC_FILTER && below->children.size() == 1 &&
-     is_scan(*below->children.front()) && plain(*below->children.front()));
+     dynamically_filtered(*below->children.front()));
   if (!readable) { return std::nullopt; }
   std::reverse(found.steps.begin(), found.steps.end());
   found.source = below;
   return found;
 }
 
-/// The join under the filters and projections from @p top down, and those, bottom up, or
-/// nothing where they end in something else.
+/// The join under the filters and projections from @p top down, or making the rows a CTE there
+/// passes on, and those filters and projections, bottom up, or nothing where they end in
+/// something else.
 std::optional<chain> join_below(op::sirius_physical_operator& top)
 {
   chain found;
@@ -389,9 +419,10 @@ std::optional<chain> join_below(op::sirius_physical_operator& top)
     found.steps.push_back(below);
     below = below->children.front().get();
   }
-  if (!is_hash_join(*below) && !is_nested_loop_join(*below)) { return std::nullopt; }
+  auto& join = rows_of(*below);
+  if (!is_join(join)) { return std::nullopt; }
   std::reverse(found.steps.begin(), found.steps.end());
-  found.source = below;
+  found.source = &join;
   return found;
 }
 
@@ -601,6 +632,7 @@ bool takes_rows(SiriusPhysicalOperatorType consumer)
   switch (consumer) {
     case SiriusPhysicalOperatorType::PARTITION:
     case SiriusPhysicalOperatorType::CONCAT:
+    case SiriusPhysicalOperatorType::CTE:
     case SiriusPhysicalOperatorType::ORDER_BY:
     case SiriusPhysicalOperatorType::TOP_N: return true;
     default: return false;
@@ -624,7 +656,12 @@ void place_input(op::sirius_physical_operator const& consumer,
       } else {
         state.refused[&source] = planned_without_meld_units;
       }
-      if (placed) { return; }
+      if (placed) {
+        for (auto* at = slot.get(); at != &source; at = passes_on(*at)) {
+          at->types = source.types;
+        }
+        return;
+      }
     }
   }
   if (!is_filter_or_projection(*slot)) { return; }
@@ -644,6 +681,7 @@ void place(op::sirius_physical_operator& op, pass_state& state)
     place(plan, state);
     place_root_rows(plan, state);
   }
+  // What a CTE passes on is placed with the operators above it.
   for (auto& child : op.children) {
     place(*child.get(), state);
     if (child->children.size() == 1) {
@@ -655,7 +693,7 @@ void place(op::sirius_physical_operator& op, pass_state& state)
           child, "a grouped aggregate", state);
       }
     }
-    place_input(op, child, state);
+    if (child.get() != passes_on(op)) { place_input(op, child, state); }
   }
 }
 

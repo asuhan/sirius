@@ -13,27 +13,20 @@ queries:
     in_meld: [HASH_GROUP_BY, PROJECTION, PROJECTION, PROJECTION]
     with_sirius: []
   Q02:
-    in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
+    in_meld: [FILTER, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION, PROJECTION, PROJECTION]
     with_sirius:
-      - [FILTER, "Meld is not offered it"]
-      - [HASH_GROUP_BY, "Meld is not offered it"]
-      - [PROJECTION, "Meld is not offered it"]
-      - [PROJECTION, "Meld is not offered it"]
+      - [HASH_GROUP_BY, "it is a delim join's distinct side, which Sirius runs"]
   Q02_parquet:
-    in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
+    in_meld: [FILTER, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION, PROJECTION]
     with_sirius:
-      - [FILTER, "Meld is not offered it"]
-      - [HASH_GROUP_BY, "Meld is not offered it"]
-      - [PROJECTION, "Meld is not offered it"]
+      - [HASH_GROUP_BY, "it is a delim join's distinct side, which Sirius runs"]
   Q03:
     in_meld: [FILTER, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
     with_sirius: []
   Q04:
-    in_meld: [FILTER, HASH_JOIN, HASH_JOIN, PROJECTION]
+    in_meld: [FILTER, FILTER, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, PROJECTION]
     with_sirius:
-      - [FILTER, "Meld is not offered it"]
-      - [HASH_GROUP_BY, "Meld is not offered it"]
-      - [HASH_GROUP_BY, "its input is not filters and projections over a table scan"]
+      - [HASH_GROUP_BY, "it is a delim join's distinct side, which Sirius runs"]
   Q05:
     in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION]
     with_sirius: []
@@ -53,14 +46,9 @@ queries:
     in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
     with_sirius: []
   Q11:
-    in_meld: [HASH_JOIN, HASH_JOIN, NESTED_LOOP_JOIN, PROJECTION]
+    in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, NESTED_LOOP_JOIN, PROJECTION, PROJECTION, PROJECTION, PROJECTION, UNGROUPED_AGGREGATE]
     with_sirius:
-      - [HASH_GROUP_BY, "its input is not filters and projections over a table scan"]
       - [PROJECTION, "Meld cannot run the plan: no lowering for a cast from '!meld.nullable<!meld.decimal<38, 2>>' to '!meld.nullable<!meld.decimal<38, 12>>'"]
-      - [PROJECTION, "Meld is not offered it"]
-      - [PROJECTION, "Meld is not offered it"]
-      - [PROJECTION, "Meld is not offered it"]
-      - [UNGROUPED_AGGREGATE, "its input is not filters and projections over a table scan"]
   Q11_parquet:
     in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, NESTED_LOOP_JOIN, PROJECTION, PROJECTION, PROJECTION, PROJECTION, UNGROUPED_AGGREGATE]
     with_sirius:
@@ -78,15 +66,11 @@ queries:
     in_meld: [HASH_JOIN, PROJECTION, PROJECTION, UNGROUPED_AGGREGATE]
     with_sirius: []
   Q15:
-    in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
-    with_sirius:
-      - [PROJECTION, "Meld is not offered it"]
-      - [UNGROUPED_AGGREGATE, "its input is not filters and projections over a table scan"]
+    in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION, PROJECTION, UNGROUPED_AGGREGATE]
+    with_sirius: []
   Q15_parquet:
-    in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, PROJECTION]
-    with_sirius:
-      - [PROJECTION, "Meld is not offered it"]
-      - [UNGROUPED_AGGREGATE, "its input is not filters and projections over a table scan"]
+    in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION, UNGROUPED_AGGREGATE]
+    with_sirius: []
   Q16:
     in_meld: [FILTER, HASH_JOIN]
     with_sirius:
@@ -95,11 +79,9 @@ queries:
       - [HASH_JOIN, "Meld is not given a MARK join whose mark can be NULL"]
       - [PROJECTION, "the aggregate above it stays with Sirius"]
   Q17:
-    in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION, PROJECTION]
+    in_meld: [FILTER, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION, PROJECTION, UNGROUPED_AGGREGATE]
     with_sirius:
-      - [FILTER, "Meld is not offered it"]
-      - [HASH_GROUP_BY, "Meld is not offered it"]
-      - [UNGROUPED_AGGREGATE, "its input is not filters and projections over a table scan"]
+      - [HASH_GROUP_BY, "it is a delim join's distinct side, which Sirius runs"]
   Q18:
     in_meld: [FILTER, HASH_GROUP_BY, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION]
     with_sirius: []
@@ -107,22 +89,15 @@ queries:
     in_meld: [FILTER, FILTER, FILTER, HASH_JOIN, PROJECTION, UNGROUPED_AGGREGATE]
     with_sirius: []
   Q20:
-    in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
+    in_meld: [FILTER, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
     with_sirius:
-      - [FILTER, "Meld is not offered it"]
-      - [HASH_GROUP_BY, "Meld is not offered it"]
+      - [HASH_GROUP_BY, "it is a delim join's distinct side, which Sirius runs"]
   Q21:
-    in_meld: [FILTER, FILTER, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
+    in_meld: [FILTER, FILTER, FILTER, FILTER, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
     with_sirius:
-      - [FILTER, "Meld is not offered it"]
-      - [FILTER, "Meld is not offered it"]
-      - [HASH_GROUP_BY, "Meld is not offered it"]
-      - [HASH_GROUP_BY, "Meld is not offered it"]
-      - [HASH_GROUP_BY, "its input is not filters and projections over a table scan"]
+      - [HASH_GROUP_BY, "it is a delim join's distinct side, which Sirius runs"]
+      - [HASH_GROUP_BY, "it is a delim join's distinct side, which Sirius runs"]
   Q22:
-    in_meld: [FILTER, FILTER, HASH_JOIN, HASH_JOIN, NESTED_LOOP_JOIN, PROJECTION, PROJECTION, PROJECTION, PROJECTION, UNGROUPED_AGGREGATE]
+    in_meld: [FILTER, FILTER, FILTER, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, NESTED_LOOP_JOIN, PROJECTION, PROJECTION, PROJECTION, PROJECTION, PROJECTION, UNGROUPED_AGGREGATE]
     with_sirius:
-      - [FILTER, "Meld is not offered it"]
-      - [HASH_GROUP_BY, "Meld is not offered it"]
-      - [HASH_GROUP_BY, "its input is not filters and projections over a table scan"]
-      - [PROJECTION, "Meld is not offered it"]
+      - [HASH_GROUP_BY, "it is a delim join's distinct side, which Sirius runs"]

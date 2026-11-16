@@ -593,6 +593,44 @@ TEST_CASE_METHOD(MeldUnitsFixture,
 }
 
 TEST_CASE_METHOD(MeldUnitsFixture,
+                 "Meld runs what is above a CTE and a CTE's scan",
+                 "[meld_units][integration]")
+{
+  // Of the filters, projections, joins and aggregates, the reasons any stays with Sirius.
+  auto const with_sirius = [] {
+    std::vector<std::string> reasons;
+    for (auto const& placed : sirius::meld::latest_placements()) {
+      if (!placed.in_meld()) { reasons.push_back(placed.why); }
+    }
+    return reasons;
+  };
+  SECTION("a grouped count over the filter on a correlated EXISTS's mark")
+  {
+    run_ok(
+      "CREATE TABLE orders AS SELECT (i * 3)::BIGINT AS o_orderkey, (i % 40)::DOUBLE AS o_limit, "
+      "(i % 7)::BIGINT AS o_part FROM range(20000) t(i);");
+    run_ok("CHECKPOINT;");
+    compare_in_meld(
+      "SELECT o_part, count(*) FROM orders WHERE EXISTS (SELECT 1 FROM lineitem "
+      "WHERE l_orderkey = o_orderkey AND l_quantity > o_limit) GROUP BY o_part");
+    // The domain CTE's DISTINCT, and the null-safe join on its DOUBLE key, stay with Sirius.
+    CHECK(with_sirius() ==
+          std::vector<std::string>{"Meld does not support IS [NOT] DISTINCT FROM of floating point",
+                                   "Meld does not support an aggregate of no measures",
+                                   "the aggregate above it stays with Sirius",
+                                   "the aggregate above it stays with Sirius"});
+  }
+  SECTION("an ungrouped aggregate over a CTE's scan")
+  {
+    compare_in_meld(
+      "WITH sums AS MATERIALIZED (SELECT l_linenumber, sum(l_extendedprice) AS total "
+      "FROM lineitem GROUP BY l_linenumber) "
+      "SELECT max(total), sum(total) FROM sums");
+    CHECK(with_sirius().empty());
+  }
+}
+
+TEST_CASE_METHOD(MeldUnitsFixture,
                  "Meld runs a nested loop join against a scalar subquery",
                  "[meld_units][integration]")
 {
