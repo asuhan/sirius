@@ -464,20 +464,30 @@ class sirius_physical_hash_join : public sirius_physical_partition_consumer_oper
            (join_type == duckdb::JoinType::RIGHT_SEMI || join_type == duckdb::JoinType::RIGHT_ANTI);
   }
 
+  /// A join that takes whole the sides it preserves, as one that cannot record matches does: it
+  /// records none, and a RIGHT join does not stream its probe. A Meld unit answers each pair of
+  /// batches as the whole join, so the planner sets this under meld_units, before wrapping.
+  void set_whole_preserved_sides(bool enabled) noexcept { _whole_preserved_sides = enabled; }
+  [[nodiscard]] bool whole_preserved_sides() const noexcept { return _whole_preserved_sides; }
+
   /// An outer join outputs every row of a side it preserves, matched or not: the probe side for
   /// LEFT and ANTI, the build side for RIGHT and RIGHT ANTI, both for FULL OUTER. Such a join
   /// needs neither side of a partition as one batch. It pairs each probe batch with each build
   /// batch, records which rows of a preserved side matched (join::match_tracker), and returns a
   /// batch's unmatched rows once the batch has been paired with the whole other side. SINGLE is
   /// excluded: it keeps one match per probe row, which tasks that run at the same time cannot
-  /// agree on. So are SEMI, MARK and RIGHT SEMI, and a RIGHT ANTI that keeps its build. Known
-  /// before the join picks its mode, so the planner can ask.
-  [[nodiscard]] bool records_probe_matches() const { return records_probe_matches(join_type); }
+  /// agree on. So are SEMI, MARK and RIGHT SEMI, a RIGHT ANTI that keeps its build, and a join
+  /// that takes its preserved sides whole. Known before the join picks its mode, so the planner can
+  /// ask.
+  [[nodiscard]] bool records_probe_matches() const
+  {
+    return !_whole_preserved_sides && records_probe_matches(join_type);
+  }
 
   /// See records_probe_matches.
   [[nodiscard]] bool records_build_matches() const
   {
-    return records_build_matches(join_type, kept_build_streaming());
+    return !_whole_preserved_sides && records_build_matches(join_type, kept_build_streaming());
   }
 
   /// Whether the join preserves a side it can record matches for. A join that counts its build
@@ -931,7 +941,8 @@ class sirius_physical_hash_join : public sirius_physical_partition_consumer_oper
   void on_finalize_operator() override;
 
  protected:
-  bool _kept_build_streaming = false;
+  bool _kept_build_streaming  = false;
+  bool _whole_preserved_sides = false;
 
   /// Kept-build BUILD_PROBE task for one slot: build (SCHEDULED) and probe, or emit
   /// (EMIT_SCHEDULED).

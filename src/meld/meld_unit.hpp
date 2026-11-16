@@ -16,6 +16,7 @@
 
 #pragma once
 
+#include "helper/logical_type.hpp"
 #include "telemetry-bridge/gen/quent.hpp"
 
 #include <cudf/table/table.hpp>
@@ -87,6 +88,14 @@ class meld_unit {
   static std::unique_ptr<meld_unit> check(std::string plan,
                                           std::vector<std::string> column_names,
                                           std::vector<std::string> build_column_names,
+                                          std::string& why);
+
+  /// The same, given the build batch's types, of which execute() makes the empty build batch it
+  /// joins a probe batch that comes alone to.
+  static std::unique_ptr<meld_unit> check(std::string plan,
+                                          std::vector<std::string> column_names,
+                                          std::vector<std::string> build_column_names,
+                                          std::vector<sirius::logical_type> build_types,
                                           std::string& why);
 
   /// The types of the answer's columns: per batch, a row per group, or one for an ungrouped
@@ -163,7 +172,9 @@ class meld_unit {
 
   /**
    * @brief Runs the plan over each of @p input's batches, for the Meld operator standing in for
-   * what it computes, answering a batch for each in the memory space it came from.
+   * what it computes, answering a batch for each in the memory space it came from. Of a unit
+   * that joins, a probe batch that comes alone is joined to an empty build batch, as a MARK join
+   * whose build is empty hands it.
    */
   [[nodiscard]] std::unique_ptr<op::operator_data> execute(
     op::operator_data const& input,
@@ -229,6 +240,7 @@ class meld_unit {
   std::string _plan;
   std::vector<std::string> _column_names;
   std::vector<std::string> _build_column_names;
+  std::vector<sirius::logical_type> _build_types;
   std::vector<cudf::data_type> _answer_types;
   std::chrono::nanoseconds _check_time;
 

@@ -17,6 +17,7 @@
 #include "meld/meld_units_pass.hpp"
 
 #include "cudf/cudf_utils.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
 #include "log/logging.hpp"
 #include "meld/meld_filter.hpp"
@@ -124,12 +125,34 @@ std::optional<partial_aggregate> partial_of(op::sirius_physical_grouped_aggregat
   return partial;
 }
 
-/// The inner join Meld runs in place of @p join, or nothing, saying why in @p why.
+/// The join Meld runs in place of @p join, or nothing, saying why in @p why.
 std::optional<meld_chain::batch_join> join_of(op::sirius_physical_hash_join const& join,
                                               std::string& why)
 {
-  if (join.join_type != duckdb::JoinType::INNER) {
-    why = "Meld does not support a " + duckdb::JoinTypeToString(join.join_type) + " join";
+  using kind = meld_chain::join_kind;
+  meld_chain::batch_join pairing;
+  switch (join.join_type) {
+    case duckdb::JoinType::INNER: pairing.kind = kind::inner; break;
+    case duckdb::JoinType::LEFT: pairing.kind = kind::left; break;
+    case duckdb::JoinType::SEMI: pairing.kind = kind::semi; break;
+    case duckdb::JoinType::ANTI: pairing.kind = kind::anti; break;
+    case duckdb::JoinType::MARK: pairing.kind = kind::mark; break;
+    default:
+      why = "Meld does not support a " + duckdb::JoinTypeToString(join.join_type) + " join";
+      return std::nullopt;
+  }
+  // The planner keeps such a join from recording under meld_units (whole_preserved_sides).
+  if (join.can_record_matches() || join.right_may_stream()) {
+    why = "it records which rows of a side it keeps matched across batches, as Meld does not";
+    return std::nullopt;
+  }
+  // A mark is NULL where a build row's key is, which a build split by key across partitions
+  // leaves each of them to learn of the others.
+  if (pairing.kind == kind::mark &&
+      !std::all_of(join.conditions.begin(), join.conditions.end(), [](auto const& condition) {
+        return condition.comparison == sirius::comparison_type::not_distinct_from;
+      })) {
+    why = "Meld does not support a MARK join whose mark can be NULL";
     return std::nullopt;
   }
   for (auto const& side : join.children) {
@@ -138,7 +161,6 @@ std::optional<meld_chain::batch_join> join_of(op::sirius_physical_hash_join cons
       return std::nullopt;
     }
   }
-  meld_chain::batch_join pairing;
   auto const& build_types = join.children[1]->types;
   pairing.build_types.assign(build_types.begin(), build_types.end());
   for (auto const& condition : join.conditions) {
@@ -147,8 +169,11 @@ std::optional<meld_chain::batch_join> join_of(op::sirius_physical_hash_join cons
   for (auto column : join.lhs_output_columns.col_idxs) {
     pairing.probe_columns.push_back(static_cast<std::uint32_t>(column));
   }
-  for (auto column : join.rhs_output_columns.col_idxs) {
-    pairing.build_columns.push_back(static_cast<std::uint32_t>(column));
+  // A join names the build's columns whether or not its kind yields them.
+  if (pairing.kind == kind::inner || pairing.kind == kind::left) {
+    for (auto column : join.rhs_output_columns.col_idxs) {
+      pairing.build_columns.push_back(static_cast<std::uint32_t>(column));
+    }
   }
   return pairing;
 }
@@ -218,7 +243,12 @@ std::unique_ptr<meld_unit> unit_for(
     why = "what it reads holds its columns in other carriers, or defers some";
     return nullptr;
   }
-  auto unit = meld_unit::check(plan->text, plan->column_names, plan->build_column_names, why);
+  auto unit =
+    meld_unit::check(plan->text,
+                     plan->column_names,
+                     plan->build_column_names,
+                     links.join ? links.join->build_types : std::vector<sirius::logical_type>{},
+                     why);
   if (!unit) { return nullptr; }
 
   std::vector<cudf::data_type> wanted_types;
@@ -614,11 +644,18 @@ void add_meld_units_option(duckdb::DBConfig& config)
 {
   config.AddExtensionOption(
     "meld_units",
-    "Hand an aggregate, grouped or not, or the rows a partition, sort or the result reads, and the "
-    "filters and projections between it and its scan to Meld, which runs them as one unit over "
-    "each batch on the GPU, where Meld takes them. Off by default",
+    "Hand an aggregate, grouped or not, a join, or the rows a partition, sort or the result reads, "
+    "and the filters and projections between it and what it reads to Meld, which runs them as one "
+    "unit over each batch on the GPU, where Meld takes them. Off by default",
     duckdb::LogicalType::BOOLEAN,
     duckdb::Value::BOOLEAN(false));
+}
+
+bool meld_units_on(duckdb::ClientContext& context)
+{
+  duckdb::Value meld_units;
+  return context.TryGetCurrentSetting("meld_units", meld_units) && !meld_units.IsNull() &&
+         meld_units.GetValue<bool>();
 }
 
 std::vector<placement> place_meld_units(op::sirius_physical_operator& plan)

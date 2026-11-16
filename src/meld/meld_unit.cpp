@@ -18,6 +18,7 @@
 
 #include "compression/compressed_representation.hpp"
 #include "compression/device_compressed_blob.hpp"
+#include "cudf/cudf_utils.hpp"
 #include "data/data_batch_utils.hpp"
 #include "helper/numeric_narrowing.hpp"
 #include "log/logging.hpp"
@@ -601,6 +602,15 @@ std::unique_ptr<meld_unit> meld_unit::check(std::string plan,
                                             std::vector<std::string> build_column_names,
                                             std::string& why)
 {
+  return check(std::move(plan), std::move(column_names), std::move(build_column_names), {}, why);
+}
+
+std::unique_ptr<meld_unit> meld_unit::check(std::string plan,
+                                            std::vector<std::string> column_names,
+                                            std::vector<std::string> build_column_names,
+                                            std::vector<sirius::logical_type> build_types,
+                                            std::string& why)
+{
   nvtx_scoped_range nvtx_range{"meld_unit::check"};
   auto const started = std::chrono::steady_clock::now();
   register_once();
@@ -661,13 +671,14 @@ std::unique_ptr<meld_unit> meld_unit::check(std::string plan,
     }
     answer_types.push_back(*type);
   }
-  auto unit         = std::unique_ptr<meld_unit>(new meld_unit(std::move(plan),
+  auto unit          = std::unique_ptr<meld_unit>(new meld_unit(std::move(plan),
                                                        std::move(column_names),
                                                        std::move(build_column_names),
                                                        std::move(answer_types),
                                                        std::chrono::steady_clock::now() - started));
-  copy->parsed      = std::move(*parsed);
-  copy->parsed.text = unit->_plan;
+  unit->_build_types = std::move(build_types);
+  copy->parsed       = std::move(*parsed);
+  copy->parsed.text  = unit->_plan;
   // Only insertions after a reserve() are guaranteed not to reallocate within the capacity.
   unit->_parsed.reserve(1);
   unit->_parsed.push_back(std::move(copy));
@@ -960,6 +971,18 @@ std::unique_ptr<op::operator_data> meld_unit::execute(
   std::vector<std::shared_ptr<cucascade::data_batch>> answers;
   if (!_build_column_names.empty()) {
     auto const& pair = batches.get_read_only_batches();
+    if (pair.size() == 1 && !_build_types.empty()) {
+      auto* space = pair[0].get_memory_space();
+      if (!space) { return std::make_unique<op::pipelineable_operator_data>(answers); }
+      auto const empty_build = make_empty_table(
+        duckdb::vector<sirius::logical_type>(_build_types.begin(), _build_types.end()));
+      answers.push_back(make_data_batch(
+        run(gpu_view_of(pair[0]), empty_build->view(), stream, space->get_default_allocator()),
+        *space,
+        stream,
+        telemetry));
+      return std::make_unique<op::pipelineable_operator_data>(answers);
+    }
     if (pair.size() != 2) {
       throw internal_exception("a unit that joins runs over a probe and a build batch, not {}",
                                pair.size());

@@ -41,6 +41,9 @@
 #include "log/logging.hpp"
 #include "log/noop_sink.hpp"
 #include "log/spdlog_owning_sink.hpp"
+#ifdef SIRIUS_WITH_MELD_UNITS
+#include "meld/meld_units_pass.hpp"
+#endif
 #include "memory/numa_small_pinned_mr.hpp"
 #include "memory/resource_ref_utils.hpp"
 #include "memory/sirius_memory_reservation_manager.hpp"
@@ -2868,6 +2871,12 @@ std::shared_ptr<const sirius::operator_params> query_operator_options(ClientCont
   if (state && state->execution_options) return state->execution_options;
   auto options = std::make_shared<sirius::operator_params>(session_operator_params(context));
   options->like_swar_fastpath = like_swar_fastpath_enabled(context);
+#ifdef SIRIUS_WITH_MELD_UNITS
+  if (sirius::meld::meld_units_on(context)) {
+    options->meld_units         = true;
+    options->stream_right_joins = false;
+  }
+#endif
   return options;
 }
 

@@ -3384,8 +3384,15 @@ std::unique_ptr<operator_data> sirius_physical_hash_join::execute(const operator
 {
   nvtx_scoped_range nvtx_range{"sirius_physical_hash_join::execute"};
 #ifdef SIRIUS_WITH_MELD_UNITS
-  if (meld && _join_mode != HASH_JOIN_MODE::BUILD_PROBE) {
-    return meld->execute(input_data, stream, batch_telemetry());
+  if (meld) {
+    // The empty-build latch, below, hands a MARK join its probe batches alone, in any mode.
+    bool const probe_alone =
+      _mark_build_empty.load(std::memory_order_acquire) &&
+      dynamic_cast<const pipelineable_operator_data&>(input_data).get_read_only_batches().size() ==
+        1;
+    if (probe_alone || _join_mode != HASH_JOIN_MODE::BUILD_PROBE) {
+      return meld->execute(input_data, stream, batch_telemetry());
+    }
   }
 #endif
   auto& input               = dynamic_cast<const pipelineable_operator_data&>(input_data);

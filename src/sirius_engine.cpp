@@ -88,9 +88,7 @@ sirius_engine::execution_inputs inputs_for(duckdb::ClientContext& context)
     duckdb::query_operator_options(context),
     planner::sirius_physical_plan_generator::merge_fusion_enabled(context)};
 #ifdef SIRIUS_WITH_MELD_UNITS
-  duckdb::Value meld;
-  inputs.meld_units =
-    context.TryGetCurrentSetting("meld_units", meld) && !meld.IsNull() && meld.GetValue<bool>();
+  inputs.meld_units = sirius::meld::meld_units_on(context);
 #endif
   return inputs;
 }

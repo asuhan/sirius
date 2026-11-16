@@ -22,6 +22,7 @@
 #include <vector>
 
 namespace duckdb {
+class ClientContext;
 struct DBConfig;
 }  // namespace duckdb
 
@@ -29,6 +30,9 @@ namespace sirius::meld {
 
 /// Adds the meld_units setting, off by default, which has the engine run place_meld_units.
 void add_meld_units_option(duckdb::DBConfig& config);
+
+/// Whether @p context has the meld_units setting on.
+[[nodiscard]] bool meld_units_on(duckdb::ClientContext& context);
 
 /// What became of an operator of a kind Meld is to take: a filter, a projection, a join or an
 /// aggregate.
