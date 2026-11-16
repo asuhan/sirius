@@ -797,13 +797,22 @@ mlir::meld::GroupTableChooser choose_group_tables(mlir::ModuleOp module,
   };
 }
 
+/// Tells a run that @p build is one part of the build side @p whole.
+void tell_whole_build_side(mlir::meld::RunOptions& options,
+                           mlir::meld::TableInput const& build,
+                           whole_build_side const& whole)
+{
+  options.wholeBuildSides[build.tableName] = {whole.holds_rows, whole.holds_null_key_rows};
+}
+
 std::unique_ptr<cudf::table> run_bound(session& session,
                                        parsed_plan& parsed,
                                        mlir::meld::BoundTable bound,
                                        std::optional<mlir::meld::BoundTable> build,
                                        ::cuda::stream_ref stream,
                                        ::cuda::mr::device_resource_ref const& mr,
-                                       meld_join_table const* join_table = nullptr)
+                                       meld_join_table const* join_table     = nullptr,
+                                       std::optional<whole_build_side> whole = std::nullopt)
 {
   resource_allocator memory(mr);
   llvm::StringMap<mlir::meld::BoundTable> tables;
@@ -814,6 +823,7 @@ std::unique_ptr<cudf::table> run_bound(session& session,
   if (build) { tables[parsed.build->tableName] = std::move(*build); }
   auto options = gpu_options(rmm::get_current_cuda_device().value(), memory);
   if (join_table) { options.joinTables = join_table->tables; }
+  if (whole) { tell_whole_build_side(options, *parsed.build, *whole); }
   options.planKey          = parsed.text;
   options.chooseGroupTable = choose_group_tables(*parsed.module, tables, stream);
   stream.sync();
@@ -871,7 +881,8 @@ std::unique_ptr<cudf::table> meld_unit::run(cudf::table_view const& batch,
 std::unique_ptr<cudf::table> meld_unit::run(cudf::table_view const& batch,
                                             cudf::table_view const& build,
                                             ::cuda::stream_ref stream,
-                                            ::cuda::mr::device_resource_ref const& mr) const
+                                            ::cuda::mr::device_resource_ref const& mr,
+                                            std::optional<whole_build_side> whole) const
 {
   nvtx_scoped_range nvtx_range{"meld_unit::run"};
   plan_lease lease(*this);
@@ -882,13 +893,15 @@ std::unique_ptr<cudf::table> meld_unit::run(cudf::table_view const& batch,
                    bind_batch(batch, parsed.table, _column_names, stream),
                    bind_batch(build, *parsed.build, _build_column_names, stream),
                    stream,
-                   mr);
+                   mr,
+                   nullptr,
+                   whole);
 }
 
-std::shared_ptr<meld_join_table const> meld_unit::build(
-  cudf::table_view const& build,
-  ::cuda::stream_ref stream,
-  ::cuda::mr::device_resource_ref const& mr) const
+std::shared_ptr<meld_join_table const> meld_unit::build(cudf::table_view const& build,
+                                                        ::cuda::stream_ref stream,
+                                                        ::cuda::mr::device_resource_ref const& mr,
+                                                        std::optional<whole_build_side> whole) const
 {
   nvtx_scoped_range nvtx_range{"meld_unit::build"};
   plan_lease lease(*this);
@@ -903,6 +916,7 @@ std::shared_ptr<meld_join_table const> meld_unit::build(
   tables[parsed.build->tableName] = bind_batch(build, *parsed.build, _build_column_names, stream);
   auto options                    = gpu_options(rmm::get_current_cuda_device().value(), allocator);
   options.planKey                 = parsed.text;
+  if (whole) { tell_whole_build_side(options, *parsed.build, *whole); }
   stream.sync();
   auto built = mlir::meld::buildJoinTables(
     *parsed.module, parsed.inputs, tables, mlir::meld::DictionaryMap(), options);
@@ -977,7 +991,8 @@ std::unique_ptr<cudf::table> meld_unit::run(cucascade::idata_representation cons
 std::unique_ptr<op::operator_data> meld_unit::execute(
   op::operator_data const& input,
   ::cuda::stream_ref stream,
-  telemetry::batch_telemetry_info const& telemetry) const
+  telemetry::batch_telemetry_info const& telemetry,
+  std::optional<whole_build_side> whole) const
 {
   auto const& batches = dynamic_cast<op::pipelineable_operator_data const&>(input);
   std::vector<std::shared_ptr<cucascade::data_batch>> answers;
@@ -1005,7 +1020,8 @@ std::unique_ptr<op::operator_data> meld_unit::execute(
       return std::make_unique<op::pipelineable_operator_data>(answers);
     }
     answers.push_back(make_data_batch(
-      run(gpu_view_of(pair[0]), gpu_view_of(pair[1]), stream, space->get_default_allocator()),
+      run(
+        gpu_view_of(pair[0]), gpu_view_of(pair[1]), stream, space->get_default_allocator(), whole),
       *space,
       stream,
       telemetry));
@@ -1021,9 +1037,12 @@ std::unique_ptr<op::operator_data> meld_unit::execute(
 }
 
 std::shared_ptr<meld_join_table const> meld_unit::build(
-  cucascade::read_only_data_batch const& build, ::cuda::stream_ref stream) const
+  cucascade::read_only_data_batch const& build,
+  ::cuda::stream_ref stream,
+  std::optional<whole_build_side> whole) const
 {
-  return this->build(gpu_view_of(build), stream, build.get_memory_space()->get_default_allocator());
+  return this->build(
+    gpu_view_of(build), stream, build.get_memory_space()->get_default_allocator(), whole);
 }
 
 std::unique_ptr<op::operator_data> meld_unit::probe(
