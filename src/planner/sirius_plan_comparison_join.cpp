@@ -1272,7 +1272,11 @@ sirius_physical_plan_generator::plan_comparison_join(duckdb::LogicalComparisonJo
                                                 op_params.avg_variable_column_bytes));
       auto const budget =
         sirius::memory::saturating_mul(num_gpus, op_params.max_build_probe_resident_bytes);
-      if (sirius::planner::kept_side_fits(kept_bytes, workers, budget)) {
+      if (op_params.meld_units) {
+        SIRIUS_LOG_DEBUG(
+          "[sirius_plan_comparison_join] {} keeps the STANDARD build, the one Meld runs as a unit.",
+          duckdb::JoinTypeToString(op.join_type));
+      } else if (sirius::planner::kept_side_fits(kept_bytes, workers, budget)) {
         hj.set_kept_build_streaming(true);
         SIRIUS_LOG_DEBUG(
           "[sirius_plan_comparison_join] {} builds on its kept side and streams the probe (probe "

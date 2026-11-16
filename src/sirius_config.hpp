@@ -434,8 +434,8 @@ struct operator_params {
   bool stream_right_joins = true;
 
   /// Plan for the meld_units pass: each pair of a join's batches answers as the whole join, so no
-  /// hash join records matches across pairs, and stream_right_joins is off. Set from the meld_units
-  /// setting, not by its own.
+  /// hash join records matches across pairs or keeps its build, and stream_right_joins is off. Set
+  /// from the meld_units setting, not by its own.
   bool meld_units = false;
 
   /// Compute two inner-join regions that hold the same rows under one operator once, as a

@@ -528,6 +528,21 @@ TEST_CASE_METHOD(MeldUnitsFixture,
       "ORDER BY l_orderkey, l_quantity");
     CHECK(kinds_in_meld() == std::vector<std::string>{"in Meld"});
   }
+  SECTION("a right join, which keeps the orders it builds on")
+  {
+    compare_gpu_vs_cpu_ordered(
+      "SELECT o_orderkey, o_limit, l_quantity FROM lineitem "
+      "RIGHT JOIN orders ON l_orderkey = o_orderkey AND l_quantity < o_limit "
+      "ORDER BY o_orderkey, l_quantity");
+    CHECK(kinds_in_meld() == std::vector<std::string>{"in Meld"});
+  }
+  SECTION("a right semi join, which keeps the orders it builds on")
+  {
+    compare_in_meld(
+      "SELECT count(*), sum(o_limit) FROM orders "
+      "WHERE o_orderkey IN (SELECT l_orderkey FROM lineitem WHERE l_quantity > 30)");
+    CHECK(kinds_in_meld() == std::vector<std::string>{"in Meld"});
+  }
   SECTION("a semi join")
   {
     compare_in_meld(

@@ -36,6 +36,7 @@
 #include "op/sirius_physical_projection.hpp"
 #include "op/sirius_physical_result_collector.hpp"
 #include "op/sirius_physical_ungrouped_aggregate.hpp"
+#include "sirius/exception.hpp"
 
 #include <algorithm>
 #include <memory>
@@ -151,9 +152,15 @@ std::optional<meld_chain::batch_join> join_of(op::sirius_physical_hash_join cons
     case duckdb::JoinType::SEMI: pairing.kind = kind::semi; break;
     case duckdb::JoinType::ANTI: pairing.kind = kind::anti; break;
     case duckdb::JoinType::MARK: pairing.kind = kind::mark; break;
+    case duckdb::JoinType::RIGHT: pairing.kind = kind::right; break;
+    case duckdb::JoinType::RIGHT_SEMI: pairing.kind = kind::right_semi; break;
     default:
       why = "Meld does not support a " + duckdb::JoinTypeToString(join.join_type) + " join";
       return std::nullopt;
+  }
+  if (join.kept_build_streaming()) {
+    throw internal_exception("the planner chose a kept build for a {} join under meld_units",
+                             duckdb::JoinTypeToString(join.join_type));
   }
   // The planner keeps such a join from recording under meld_units (whole_preserved_sides).
   if (join.can_record_matches() || join.right_may_stream()) {
@@ -175,11 +182,14 @@ std::optional<meld_chain::batch_join> join_of(op::sirius_physical_hash_join cons
   for (auto const& condition : join.conditions) {
     pairing.conditions.push_back(&condition);
   }
-  for (auto column : join.lhs_output_columns.col_idxs) {
-    pairing.probe_columns.push_back(static_cast<std::uint32_t>(column));
+  // A join names both sides' columns whether or not its kind yields them.
+  if (pairing.kind != kind::right_semi) {
+    for (auto column : join.lhs_output_columns.col_idxs) {
+      pairing.probe_columns.push_back(static_cast<std::uint32_t>(column));
+    }
   }
-  // A join names the build's columns whether or not its kind yields them.
-  if (pairing.kind == kind::inner || pairing.kind == kind::left) {
+  if (pairing.kind == kind::inner || pairing.kind == kind::left || pairing.kind == kind::right ||
+      pairing.kind == kind::right_semi) {
     for (auto column : join.rhs_output_columns.col_idxs) {
       pairing.build_columns.push_back(static_cast<std::uint32_t>(column));
     }
