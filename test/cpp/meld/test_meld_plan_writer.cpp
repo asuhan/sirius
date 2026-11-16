@@ -849,6 +849,44 @@ TEST_CASE("write_meld_plan writes rows of strings that Meld answers", "[meld_pla
           {"A", 1.0}, {"N", 4.0}, {"longer than eight", 16.0}, {std::nullopt, 64.0}, {"N", 256.0}});
 }
 
+TEST_CASE("write_meld_plan writes rows of BOOLEANs that Meld answers", "[meld_plan_writer]")
+{
+  // SELECT k < 3, over (k), past the eight rows a byte of Meld's bits holds.
+  auto const i64 = logical_type::make(type_id::BIGINT);
+  ast::comparison below;
+  below.op    = sirius::comparison_type::lt;
+  below.left  = ref(0, i64);
+  below.right = std::make_unique<ast::node>(ast::constant(sirius::value{std::int64_t{3}}, i64));
+  ast::node less{std::move(below)};
+  sirius::meld::meld_chain chain;
+  chain.input_types = {i64};
+  chain.steps.push_back({nullptr, {&less}});
+  std::string why;
+  auto plan = sirius::meld::write_meld_plan(chain, why);
+  INFO(why);
+  REQUIRE(plan);
+
+  auto unit = sirius::meld::meld_unit::check(plan->text, plan->column_names, why);
+  INFO(plan->text);
+  INFO(why);
+  REQUIRE(unit);
+  CHECK(unit->answer_types() ==
+        std::vector<cudf::data_type>{cudf::data_type{cudf::type_id::BOOL8}});
+
+  auto k = longs({1, 5, std::nullopt, 2, 3, 0, 9, 4, 1, std::nullopt, 7, 2});
+  cudf::table_view batch({k->view()});
+  auto answer =
+    unit->run(batch, cudf::get_default_stream(), cudf::get_current_device_resource_ref());
+  std::multiset<std::optional<bool>> marks;
+  for (auto mark : host_values<std::uint8_t>(answer->view().column(0))) {
+    marks.insert(mark ? std::optional<bool>(*mark != 0) : std::nullopt);
+  }
+  CHECK(
+    marks ==
+    std::multiset<std::optional<bool>>{
+      true, false, std::nullopt, true, false, true, false, false, true, std::nullopt, false, true});
+}
+
 TEST_CASE("write_meld_plan writes an inner join that Meld runs", "[meld_plan_writer]")
 {
   // SELECT x, y, x + y FROM batch JOIN build ON batch.k = build.k AND x < y, over (k, x) and
