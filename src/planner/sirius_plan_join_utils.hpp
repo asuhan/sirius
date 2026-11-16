@@ -19,7 +19,32 @@
 #include "op/sirius_physical_hash_join.hpp"
 #include "sirius_config.hpp"
 
+#ifdef SIRIUS_WITH_MELD_UNITS
+#include "meld/meld_nested_loop_join.hpp"
+#else
+#include "op/sirius_physical_nested_loop_join.hpp"
+#endif
+
+#include <utility>
+
 namespace sirius::planner {
+
+#ifdef SIRIUS_WITH_MELD_UNITS
+using meld_nested_loop_join = sirius::meld::meld_nested_loop_join;
+#else
+using meld_nested_loop_join = sirius::op::sirius_physical_nested_loop_join;
+#endif
+
+/**
+ * @brief Construct a @p Join of @p args, or with @p meld_units on the @p Meld_join deriving from
+ * it, which the meld_units pass can hand to Meld
+ */
+template <typename Join, typename Meld_join, typename... Args>
+duckdb::unique_ptr<Join> make_join(bool meld_units, Args&&... args)
+{
+  if (meld_units) { return duckdb::make_uniq<Meld_join>(std::forward<Args>(args)...); }
+  return duckdb::make_uniq<Join>(std::forward<Args>(args)...);
+}
 
 /**
  * @brief Optional metadata supplied by a hash join's planner caller

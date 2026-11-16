@@ -23,6 +23,7 @@
 #include "op/sirius_physical_filter.hpp"
 #include "op/sirius_physical_nested_loop_join.hpp"
 #include "planner/sirius_physical_plan_generator.hpp"
+#include "planner/sirius_plan_join_utils.hpp"
 #include "sirius_context.hpp"
 
 namespace sirius::planner {
@@ -39,7 +40,8 @@ sirius_physical_plan_generator::make_cross_product_join(
 {
   // A cross product runs as a nested loop join without conditions, which splits each pair of
   // input batches into tasks small enough for cudf::cross_join.
-  auto join = duckdb::make_uniq<sirius::op::sirius_physical_nested_loop_join>(
+  auto join = make_join<sirius::op::sirius_physical_nested_loop_join, meld_nested_loop_join>(
+    meld_units(),
     op,
     std::move(left),
     std::move(right),

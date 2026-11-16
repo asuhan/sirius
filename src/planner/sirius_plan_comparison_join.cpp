@@ -45,6 +45,9 @@
 #include "helper/type_conversions.hpp"
 #include "late_mat/pin_uniqueness.hpp"
 #include "log/logging.hpp"
+#ifdef SIRIUS_WITH_MELD_UNITS
+#include "meld/meld_units_pass.hpp"
+#endif
 #include "memory/size_arithmetic.hpp"
 #include "op/dynamic_filter/detail/accumulated_bloom_builder.hpp"
 #include "op/dynamic_filter/sirius_dynamic_filter.hpp"
@@ -111,6 +114,15 @@ duckdb::unique_ptr<sirius::op::sirius_physical_hash_join> make_hash_join(
   join->runtime_distinct_build_probe   = params.enable_runtime_distinct_build_probe;
   join->max_build_probe_resident_bytes = params.max_build_probe_resident_bytes;
   return join;
+}
+
+bool sirius_physical_plan_generator::meld_units() const
+{
+#ifdef SIRIUS_WITH_MELD_UNITS
+  return sirius::meld::meld_units_on(context);
+#else
+  return false;
+#endif
 }
 
 /// Whether @p get is a plain parquet scan whose output columns are the files' own columns, read by
@@ -1366,7 +1378,8 @@ sirius_physical_plan_generator::plan_comparison_join(duckdb::LogicalComparisonJo
   // }
   if (nlj_is_supported) {
     // inequality join: use nested loop; pass projection maps so output column order matches plan
-    auto join = duckdb::make_uniq<sirius::op::sirius_physical_nested_loop_join>(
+    auto join = make_join<sirius::op::sirius_physical_nested_loop_join, meld_nested_loop_join>(
+      meld_units(),
       op,
       std::move(left),
       std::move(right),

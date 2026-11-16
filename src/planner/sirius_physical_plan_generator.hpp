@@ -394,6 +394,9 @@ class sirius_physical_plan_generator {
                                            sirius::op::sirius_physical_operator& op);
 
   static bool merge_fusion_enabled(duckdb::ClientContext& context);
+
+  //! Whether the query runs with meld_units on, under which joins are planned as Meld runs them.
+  [[nodiscard]] bool meld_units() const;
   static void mark_fusable_merge_pipelines(sirius::op::sirius_physical_operator& op,
                                            bool fusion_enabled);
 

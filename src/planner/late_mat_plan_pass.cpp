@@ -19,6 +19,7 @@
 #include "expression/ast/node.hpp"
 #include "expression/ast/utils.hpp"
 #ifdef SIRIUS_WITH_MELD_UNITS
+#include "meld/meld_nested_loop_join.hpp"
 #include "meld/meld_operator.hpp"
 #endif
 #include "op/aggregate/aggregate_op_util.hpp"
@@ -208,6 +209,9 @@ bool runs_in_meld([[maybe_unused]] sirius_physical_operator const& node)
   if (dynamic_cast<meld::meld_operator const*>(&node) != nullptr) { return true; }
   if (auto const* join = dynamic_cast<op::sirius_physical_hash_join const*>(&node)) {
     return join->meld != nullptr;
+  }
+  if (auto const* join = dynamic_cast<meld::meld_nested_loop_join const*>(&node)) {
+    return join->has_unit();
   }
 #endif
   return false;
