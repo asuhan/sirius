@@ -790,7 +790,8 @@ class plan_builder {
       case type_id::SMALLINT:
       case type_id::INTEGER:
       case type_id::BIGINT:
-      case type_id::DATE: return true;
+      case type_id::DATE:
+      case type_id::DECIMAL: return true;
       default: return false;
     }
   }
@@ -846,7 +847,7 @@ class plan_builder {
                   meld_type(left.type, false) == meld_type(right.type, false);
         holds.push_back(comparison(condition->comparison, std::move(left), std::move(right)));
       }
-      if (!hashed) { refuse("Meld hashes a join on integer and date keys only"); }
+      if (!hashed) { refuse("Meld hashes a join on integer, date and decimal keys only"); }
       mlir::meld::YieldOp::create(_builder, _loc, logical("and", holds).ir);
     }
 

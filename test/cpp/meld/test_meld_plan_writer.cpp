@@ -1053,7 +1053,7 @@ TEST_CASE("write_meld_plan does not hand Meld a join it would not hash", "[meld_
   chain.join        = {sirius::meld::meld_chain::join_kind::inner, {f64}, {&same}, {0}, {0}};
   std::string why;
   CHECK_FALSE(sirius::meld::write_meld_plan(chain, why));
-  CHECK(why == "Meld hashes a join on integer and date keys only");
+  CHECK(why == "Meld hashes a join on integer, date and decimal keys only");
 }
 
 TEST_CASE("write_meld_plan writes the string and date predicates of TPC-H that Meld runs",
