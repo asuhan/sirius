@@ -95,11 +95,10 @@ queries:
       - [HASH_JOIN, "Meld is not given a MARK join whose mark can be NULL"]
       - [PROJECTION, "the aggregate above it stays with Sirius"]
   Q17:
-    in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION, PROJECTION]
+    in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION, PROJECTION]
     with_sirius:
       - [FILTER, "Meld is not offered it"]
       - [HASH_GROUP_BY, "Meld is not offered it"]
-      - [HASH_JOIN, "Meld is not given a RIGHT join"]
       - [UNGROUPED_AGGREGATE, "its input is not filters and projections over a table scan"]
   Q18:
     in_meld: [FILTER, HASH_GROUP_BY, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION]
@@ -108,12 +107,10 @@ queries:
     in_meld: [FILTER, FILTER, FILTER, HASH_JOIN, PROJECTION, UNGROUPED_AGGREGATE]
     with_sirius: []
   Q20:
-    in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
+    in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
     with_sirius:
       - [FILTER, "Meld is not offered it"]
       - [HASH_GROUP_BY, "Meld is not offered it"]
-      - [HASH_JOIN, "Meld is not given a RIGHT join"]
-      - [HASH_JOIN, "Meld is not given a RIGHT_SEMI join"]
   Q21:
     in_meld: [FILTER, FILTER, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
     with_sirius:

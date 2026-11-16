@@ -528,6 +528,32 @@ TEST_CASE_METHOD(MeldUnitsFixture,
       "ORDER BY l_orderkey, l_quantity");
     CHECK(kinds_in_meld() == std::vector<std::string>{"in Meld"});
   }
+  SECTION("a right join, which keeps the orders it builds on")
+  {
+    compare_gpu_vs_cpu_ordered(
+      "SELECT o_orderkey, o_limit, l_quantity FROM lineitem "
+      "RIGHT JOIN orders ON l_orderkey = o_orderkey AND l_quantity < o_limit "
+      "ORDER BY o_orderkey, l_quantity");
+    CHECK(kinds_in_meld() == std::vector<std::string>{"in Meld"});
+  }
+  SECTION("a right semi join, which keeps the orders it builds on")
+  {
+    // With no budget to keep the orders resident, lineitem is not streamed past them.
+    run_ok("SET max_build_probe_resident_bytes = 0;");
+    compare_in_meld(
+      "SELECT count(*), sum(o_limit) FROM orders "
+      "WHERE o_orderkey IN (SELECT l_orderkey FROM lineitem WHERE l_quantity > 30)");
+    CHECK(kinds_in_meld() == std::vector<std::string>{"in Meld"});
+  }
+  SECTION("a right semi join that streams lineitem past the orders it keeps")
+  {
+    compare_gpu_vs_cpu(
+      "SELECT count(*), sum(o_limit) FROM orders "
+      "WHERE o_orderkey IN (SELECT l_orderkey FROM lineitem WHERE l_quantity > 30)");
+    CHECK(kinds_in_meld() ==
+          std::vector<std::string>{
+            "it builds on the side it keeps and streams the other through, as Meld does not"});
+  }
   SECTION("a semi join")
   {
     compare_in_meld(
