@@ -993,15 +993,17 @@ TEST_CASE("write_meld_plan writes the joins beside the inner one that Meld runs"
 
   // The batch's x, and the build's y or the mark, of what @p kind yields on @p condition.
   auto run = [&](join_kind kind, sirius::join_condition const& condition) {
+    bool const yields_x = kind != join_kind::right_semi;
+    bool const yields_y =
+      kind == join_kind::left || kind == join_kind::right || kind == join_kind::right_semi;
     sirius::meld::meld_chain chain;
     chain.input_types = {i64, f64};
-    chain.join        = {
-      kind,
-      {i64, f64},
-      {&condition},
-      {1},
-      kind == join_kind::left ? std::vector<std::uint32_t>{1} : std::vector<std::uint32_t>{}};
-    std::string why;
+    chain.join        = {kind,
+                         {i64, f64},
+                         {&condition},
+                  yields_x ? std::vector<std::uint32_t>{1} : std::vector<std::uint32_t>{},
+                  yields_y ? std::vector<std::uint32_t>{1} : std::vector<std::uint32_t>{}};
+           std::string why;
     auto plan = sirius::meld::write_meld_plan(chain, why);
     INFO(why);
     REQUIRE(plan);
@@ -1012,10 +1014,12 @@ TEST_CASE("write_meld_plan writes the joins beside the inner one that Meld runs"
     REQUIRE(unit);
     auto answer =
       unit->run(batch, build, cudf::get_default_stream(), cudf::get_current_device_resource_ref());
-    auto xs = host_values<double>(answer->view().column(0));
-    std::vector<std::optional<double>> second(xs.size());
-    if (kind == join_kind::left) {
-      second = host_values<double>(answer->view().column(1));
+    auto const rows_answered = static_cast<std::size_t>(answer->num_rows());
+    std::vector<std::optional<double>> xs(rows_answered);
+    std::vector<std::optional<double>> second(rows_answered);
+    if (yields_x) { xs = host_values<double>(answer->view().column(0)); }
+    if (yields_y) {
+      second = host_values<double>(answer->view().column(yields_x ? 1 : 0));
     } else if (kind == join_kind::mark) {
       CHECK(unit->answer_types().back() == cudf::data_type{cudf::type_id::BOOL8});
       auto marks = host_values<std::uint8_t>(answer->view().column(1));
@@ -1043,6 +1047,17 @@ TEST_CASE("write_meld_plan writes the joins beside the inner one that Meld runs"
   // NOT IN's NULLs: a row matching nothing compared NULL against the build's NULL key.
   CHECK(run(join_kind::mark, equal) ==
         rows{{10.0, 1.0}, {20.0, std::nullopt}, {30.0, std::nullopt}, {40.0, 1.0}});
+  // The right kinds keep the build's rows instead.
+  CHECK(
+    run(join_kind::right, equal) ==
+    rows{
+      {10.0, 100.0}, {10.0, 101.0}, {40.0, 400.0}, {std::nullopt, 500.0}, {std::nullopt, 900.0}});
+  CHECK(run(join_kind::right_semi, equal) ==
+        rows{{std::nullopt, 100.0}, {std::nullopt, 101.0}, {std::nullopt, 400.0}});
+  CHECK(run(join_kind::right_semi, not_distinct) == rows{{std::nullopt, 100.0},
+                                                         {std::nullopt, 101.0},
+                                                         {std::nullopt, 400.0},
+                                                         {std::nullopt, 900.0}});
 }
 
 TEST_CASE("write_meld_plan does not hand Meld a join it would not hash", "[meld_plan_writer]")
