@@ -1367,7 +1367,8 @@ sirius_physical_plan_generator::plan_comparison_join(duckdb::LogicalComparisonJo
   // }
   if (nlj_is_supported) {
     // inequality join: use nested loop; pass projection maps so output column order matches plan
-    auto join = duckdb::make_uniq<sirius::op::sirius_physical_nested_loop_join>(
+    auto join = make_join<sirius::op::sirius_physical_nested_loop_join, meld_nested_loop_join>(
+      duckdb::query_operator_options(context)->meld_units,
       op,
       std::move(left),
       std::move(right),

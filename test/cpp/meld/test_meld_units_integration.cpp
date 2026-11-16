@@ -567,6 +567,20 @@ TEST_CASE_METHOD(MeldUnitsFixture,
 }
 
 TEST_CASE_METHOD(MeldUnitsFixture,
+                 "Meld runs a nested loop join against a scalar subquery",
+                 "[meld_units][integration]")
+{
+  compare_in_meld(
+    "SELECT l_linenumber, count(*), sum(l_extendedprice) FROM lineitem "
+    "WHERE l_extendedprice > (SELECT avg(l_extendedprice) FROM lineitem) GROUP BY l_linenumber");
+  auto const placements = sirius::meld::latest_placements();
+  CHECK(std::count_if(placements.begin(), placements.end(), [](auto const& placed) {
+          return placed.type == sirius::op::SiriusPhysicalOperatorType::NESTED_LOOP_JOIN &&
+                 placed.in_meld();
+        }) == 1);
+}
+
+TEST_CASE_METHOD(MeldUnitsFixture,
                  "Meld answers the rows of a projection over the groups Sirius merged",
                  "[meld_units][integration]")
 {

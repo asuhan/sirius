@@ -22,6 +22,7 @@
 #include "log/logging.hpp"
 #include "meld/meld_filter.hpp"
 #include "meld/meld_grouped_aggregate.hpp"
+#include "meld/meld_nested_loop_join.hpp"
 #include "meld/meld_operator.hpp"
 #include "meld/meld_plan_writer.hpp"
 #include "meld/meld_projection.hpp"
@@ -31,6 +32,7 @@
 #include "op/sirius_physical_filter.hpp"
 #include "op/sirius_physical_grouped_aggregate.hpp"
 #include "op/sirius_physical_hash_join.hpp"
+#include "op/sirius_physical_nested_loop_join.hpp"
 #include "op/sirius_physical_projection.hpp"
 #include "op/sirius_physical_result_collector.hpp"
 #include "op/sirius_physical_ungrouped_aggregate.hpp"
@@ -125,6 +127,18 @@ std::optional<partial_aggregate> partial_of(op::sirius_physical_grouped_aggregat
   return partial;
 }
 
+/// Whether both sides of @p join are plain, saying why not in @p why.
+bool sides_plain(op::sirius_physical_operator const& join, std::string& why)
+{
+  for (auto const& side : join.children) {
+    if (!plain(*side)) {
+      why = "a side of it holds its columns in other carriers, or defers some";
+      return false;
+    }
+  }
+  return true;
+}
+
 /// The join Meld runs in place of @p join, or nothing, saying why in @p why.
 std::optional<meld_chain::batch_join> join_of(op::sirius_physical_hash_join const& join,
                                               std::string& why)
@@ -155,12 +169,7 @@ std::optional<meld_chain::batch_join> join_of(op::sirius_physical_hash_join cons
     why = "Meld does not support a MARK join whose mark can be NULL";
     return std::nullopt;
   }
-  for (auto const& side : join.children) {
-    if (!plain(*side)) {
-      why = "a side of it holds its columns in other carriers, or defers some";
-      return std::nullopt;
-    }
-  }
+  if (!sides_plain(join, why)) { return std::nullopt; }
   auto const& build_types = join.children[1]->types;
   pairing.build_types.assign(build_types.begin(), build_types.end());
   for (auto const& condition : join.conditions) {
@@ -178,25 +187,53 @@ std::optional<meld_chain::batch_join> join_of(op::sirius_physical_hash_join cons
   return pairing;
 }
 
+std::optional<meld_chain::batch_join> join_of(op::sirius_physical_nested_loop_join const& join,
+                                              std::string& why)
+{
+  if (join.join_type != duckdb::JoinType::INNER) {
+    why =
+      "Meld does not support a " + duckdb::JoinTypeToString(join.join_type) + " nested loop join";
+    return std::nullopt;
+  }
+  // A cross product's task is a slice of its left batch, which a unit would answer whole.
+  if (join.conditions.empty()) {
+    why = "Meld does not support a cross product";
+    return std::nullopt;
+  }
+  if (!sides_plain(join, why)) { return std::nullopt; }
+  meld_chain::batch_join pairing;
+  pairing.by_key          = false;
+  auto const& build_types = join.children[1]->types;
+  pairing.build_types.assign(build_types.begin(), build_types.end());
+  for (auto const& condition : join.conditions) {
+    pairing.conditions.push_back(&condition);
+  }
+  for (auto column : join.left_output_col_idxs) {
+    pairing.probe_columns.push_back(static_cast<std::uint32_t>(column));
+  }
+  for (auto column : join.right_output_col_idxs) {
+    pairing.build_columns.push_back(static_cast<std::uint32_t>(column));
+  }
+  return pairing;
+}
+
 /// The Meld unit running @p chain, bottom up from the operator above @p source, over each of the
 /// source's batches, and then @p aggregate if there is one. It answers at @p answer_types, or a
-/// column at its entry in @p alternate_types. A unit for @p join, which @p source then is, runs
-/// the chain over the pairs it yields.
+/// column at its entry in @p alternate_types. A unit for @p join, which @p source, a join, then
+/// pairs by, runs the chain over what it yields.
 std::unique_ptr<meld_unit> unit_for(
   std::optional<meld_chain::aggregation> aggregate,
   duckdb::vector<sirius::logical_type> const& answer_types,
   std::vector<op::sirius_physical_operator*> const& chain,
   op::sirius_physical_operator const& source,
   std::string& why,
-  op::sirius_physical_hash_join const* join                          = nullptr,
+  std::optional<meld_chain::batch_join> join                         = std::nullopt,
   std::vector<std::optional<cudf::data_type>> const& alternate_types = {})
 {
   meld_chain links;
   if (join) {
-    auto pairing = join_of(*join, why);
-    if (!pairing) { return nullptr; }
-    links.join         = std::move(*pairing);
-    auto const& probed = join->children[0]->types;
+    links.join         = std::move(*join);
+    auto const& probed = source.children[0]->types;
     links.input_types.assign(probed.begin(), probed.end());
   } else {
     links.input_types.assign(source.types.begin(), source.types.end());
@@ -301,13 +338,18 @@ bool is_scan(op::sirius_physical_operator const& op)
 struct chain {
   std::vector<op::sirius_physical_operator*> steps;
   /// What the unit reads the batches of: a table scan, the dynamic filter a join applies to one,
-  /// a hash join, or, for a unit answering rows, the merge of an aggregate's partials.
+  /// a join, or, for a unit answering rows, the merge of an aggregate's partials.
   op::sirius_physical_operator* source = nullptr;
 };
 
 bool is_hash_join(op::sirius_physical_operator const& op)
 {
   return op.type == SiriusPhysicalOperatorType::HASH_JOIN && op.children.size() == 2;
+}
+
+bool is_nested_loop_join(op::sirius_physical_operator const& op)
+{
+  return op.type == SiriusPhysicalOperatorType::NESTED_LOOP_JOIN && op.children.size() == 2;
 }
 
 bool is_merge(op::sirius_physical_operator const& op)
@@ -327,7 +369,8 @@ std::optional<chain> chain_from(op::sirius_physical_operator& top, bool from_mer
     below = below->children.front().get();
   }
   bool const readable =
-    is_scan(*below) || is_hash_join(*below) || (from_merges && is_merge(*below)) ||
+    is_scan(*below) || is_hash_join(*below) || is_nested_loop_join(*below) ||
+    (from_merges && is_merge(*below)) ||
     (below->type == SiriusPhysicalOperatorType::DYNAMIC_FILTER && below->children.size() == 1 &&
      is_scan(*below->children.front()) && plain(*below->children.front()));
   if (!readable) { return std::nullopt; }
@@ -336,7 +379,7 @@ std::optional<chain> chain_from(op::sirius_physical_operator& top, bool from_mer
   return found;
 }
 
-/// The hash join under the filters and projections from @p top down, and those, bottom up, or
+/// The join under the filters and projections from @p top down, and those, bottom up, or
 /// nothing where they end in something else.
 std::optional<chain> join_below(op::sirius_physical_operator& top)
 {
@@ -346,7 +389,7 @@ std::optional<chain> join_below(op::sirius_physical_operator& top)
     found.steps.push_back(below);
     below = below->children.front().get();
   }
-  if (!is_hash_join(*below)) { return std::nullopt; }
+  if (!is_hash_join(*below) && !is_nested_loop_join(*below)) { return std::nullopt; }
   std::reverse(found.steps.begin(), found.steps.end());
   found.source = below;
   return found;
@@ -406,7 +449,7 @@ void place_aggregate(duckdb::unique_ptr<op::sirius_physical_operator>& slot,
                       chain->steps,
                       *chain->source,
                       why,
-                      nullptr,
+                      std::nullopt,
                       aggregate.get_alternate_physical_types());
     }
   }
@@ -495,24 +538,46 @@ void place_root_rows(op::sirius_physical_operator& root, pass_state& state)
   state.passing_on.insert(&projection);
 }
 
+/// Why a nested loop join the planner made without meld_units stays with Sirius.
+constexpr char const* planned_without_meld_units = "it was planned without meld_units";
+
+void give_unit(op::sirius_physical_hash_join& join, std::unique_ptr<meld_unit> unit)
+{
+  join.meld = std::move(unit);
+}
+
+void give_unit(meld_nested_loop_join& join, std::unique_ptr<meld_unit> unit)
+{
+  join.set_unit(std::move(unit));
+}
+
 /// Hands @p join and @p steps, the filters and projections above it, bottom up, to Meld, where Meld
 /// takes them, to answer the rows the last of them keeps. @p slot holds the last of them, and then
 /// holds the join. Says whether Meld took them.
-bool place_join(op::sirius_physical_hash_join& join,
+template <typename Join>
+bool place_join(Join& join,
                 std::vector<op::sirius_physical_operator*> const& steps,
                 duckdb::unique_ptr<op::sirius_physical_operator>& slot,
                 pass_state& state)
 {
+  auto const what = op::SiriusPhysicalOperatorToString(join.type);
   std::string why;
-  auto unit = unit_for(
-    std::nullopt, steps.empty() ? join.types : steps.back()->types, steps, join, why, &join);
+  std::unique_ptr<meld_unit> unit;
+  if (auto pairing = join_of(join, why)) {
+    unit = unit_for(std::nullopt,
+                    steps.empty() ? join.types : steps.back()->types,
+                    steps,
+                    join,
+                    why,
+                    std::move(pairing));
+  }
   if (!unit) {
-    SIRIUS_LOG_DEBUG("[meld] a hash join stays with Sirius: {}", why);
+    SIRIUS_LOG_DEBUG("[meld] a {} stays with Sirius: {}", what, why);
     state.refused[&join] = why;
     return false;
   }
-  SIRIUS_LOG_INFO("[meld] a hash join and the {} operator(s) above it run in Meld", steps.size());
-  join.meld = std::move(unit);
+  SIRIUS_LOG_INFO("[meld] a {} and the {} operator(s) above it run in Meld", what, steps.size());
+  give_unit(join, std::move(unit));
   if (!steps.empty()) {
     for (auto const* step : steps) {
       state.absorbed.push_back({step->type, {}});
@@ -548,12 +613,18 @@ void place_input(op::sirius_physical_operator const& consumer,
                  pass_state& state)
 {
   if (!is_filter_or_projection(consumer)) {
-    if (auto joined = join_below(*slot);
-        joined && place_join(static_cast<op::sirius_physical_hash_join&>(*joined->source),
-                             joined->steps,
-                             slot,
-                             state)) {
-      return;
+    if (auto joined = join_below(*slot)) {
+      auto& source = *joined->source;
+      bool placed  = false;
+      if (is_hash_join(source)) {
+        placed = place_join(
+          static_cast<op::sirius_physical_hash_join&>(source), joined->steps, slot, state);
+      } else if (auto* nested = dynamic_cast<meld_nested_loop_join*>(&source)) {
+        placed = place_join(*nested, joined->steps, slot, state);
+      } else {
+        state.refused[&source] = planned_without_meld_units;
+      }
+      if (placed) { return; }
     }
   }
   if (!is_filter_or_projection(*slot)) { return; }
@@ -608,6 +679,10 @@ bool runs_in_meld(op::sirius_physical_operator const& op)
 {
   if (op.type == SiriusPhysicalOperatorType::HASH_JOIN) {
     return static_cast<op::sirius_physical_hash_join const&>(op).meld != nullptr;
+  }
+  if (op.type == SiriusPhysicalOperatorType::NESTED_LOOP_JOIN) {
+    auto const* join = dynamic_cast<meld_nested_loop_join const*>(&op);
+    return join != nullptr && join->has_unit();
   }
   return dynamic_cast<meld_operator const*>(&op) != nullptr;
 }

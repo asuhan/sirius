@@ -3,6 +3,7 @@ if(SIRIUS_ENABLE_MELD_UNITS)
     sirius_objects
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/meld_filter.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/meld_grouped_aggregate.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/meld_nested_loop_join.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/meld_plan_writer.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/meld_projection.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/meld_ungrouped_aggregate.cpp
