@@ -592,6 +592,74 @@ TEST_CASE_METHOD(MeldUnitsFixture,
   }
 }
 
+// A NULL build key lands in one partition of a build split by key, and still makes every unmatched
+// probe row's mark NULL in every other.
+TEST_CASE_METHOD(MeldUnitsFixture,
+                 "Meld runs a mark join whose mark can be NULL over a build split by key",
+                 "[meld_units][integration]")
+{
+  // 1 in 97 probe keys is NULL.
+  run_ok(
+    "CREATE TABLE ppl AS SELECT i AS id, CASE WHEN i % 97 = 0 THEN NULL ELSE (i * 7) % 400000 END "
+    "AS k FROM range(300000) AS t(i);");
+  // Build sides: no NULL; exactly one NULL; NULLs throughout.
+  run_ok("CREATE TABLE ppr_clean AS SELECT (i * 3) % 500000 AS k FROM range(600000) AS t(i);");
+  run_ok(
+    "CREATE TABLE ppr_one_null AS SELECT CASE WHEN i = 12345 THEN NULL ELSE (i * 3) % 500000 END "
+    "AS k FROM range(600000) AS t(i);");
+  run_ok(
+    "CREATE TABLE ppr_nulls AS SELECT CASE WHEN i % 89 = 0 THEN NULL ELSE (i * 3) % 500000 END "
+    "AS k FROM range(600000) AS t(i);");
+  run_ok("CHECKPOINT;");
+
+  sirius::test::scoped_setting small_partitions(*con, "hash_partition_bytes", 1024 * 1024);
+  sirius::test::scoped_setting small_build(*con, "max_build_hash_table_bytes", 512 * 1024);
+  sirius::test::scoped_setting small_batches(*con, "scan_task_batch_size", 256 * 1024);
+  sirius::test::scoped_setting small_concat(*con, "concat_batch_bytes", 64 * 1024);
+
+  auto const marks_in_meld = [] {
+    std::vector<std::string> joins;
+    for (auto const& placed : sirius::meld::latest_placements()) {
+      if (placed.type == sirius::op::SiriusPhysicalOperatorType::HASH_JOIN) {
+        joins.push_back(placed.in_meld() ? "in Meld" : placed.why);
+      }
+    }
+    return joins;
+  };
+  for (std::string const build : {"ppr_clean", "ppr_one_null", "ppr_nulls"}) {
+    CAPTURE(build);
+    compare_in_meld("SELECT count(*), sum(id) FROM ppl WHERE k NOT IN (SELECT k FROM " + build +
+                    ")");
+    CHECK(marks_in_meld() == std::vector<std::string>{"in Meld"});
+    compare_in_meld("SELECT in_k, count(*), sum(id) FROM (SELECT id, k IN (SELECT k FROM " + build +
+                    ") AS in_k FROM ppl) GROUP BY in_k");
+    CHECK(marks_in_meld() == std::vector<std::string>{"in Meld"});
+  }
+}
+
+TEST_CASE_METHOD(MeldUnitsFixture,
+                 "Meld does not support a correlated MARK join",
+                 "[meld_units][integration]")
+{
+  run_ok(
+    "CREATE TABLE orders AS SELECT (i * 3)::BIGINT AS o_orderkey, "
+    "CASE WHEN i % 11 = 0 THEN NULL ELSE (i % 50)::BIGINT END AS o_quantity "
+    "FROM range(20000) t(i);");
+  run_ok("CHECKPOINT;");
+  compare_gpu_vs_cpu(
+    "SELECT count(*), sum(o_orderkey) FROM orders WHERE o_quantity NOT IN "
+    "(SELECT l_quantity::BIGINT FROM lineitem WHERE l_orderkey = o_orderkey)");
+  std::vector<std::string> joins;
+  for (auto const& placed : sirius::meld::latest_placements()) {
+    if (placed.type == sirius::op::SiriusPhysicalOperatorType::HASH_JOIN) {
+      joins.push_back(placed.in_meld() ? "in Meld" : placed.why);
+    }
+  }
+  INFO(Catch::Detail::stringify(joins));
+  CHECK(std::count(joins.begin(), joins.end(), "Meld does not support a correlated MARK join") ==
+        1);
+}
+
 TEST_CASE_METHOD(MeldUnitsFixture,
                  "Meld runs what is above a CTE and a CTE's scan",
                  "[meld_units][integration]")

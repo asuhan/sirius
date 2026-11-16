@@ -162,13 +162,15 @@ std::optional<meld_chain::batch_join> join_of(op::sirius_physical_hash_join cons
     why = "it builds on the side it keeps and streams the other through, as Meld does not";
     return std::nullopt;
   }
-  // A mark is NULL where a build row's key is, which a build split by key across partitions
-  // leaves each of them to learn of the others.
+  // A MARK mixing null-safe keys with another is a correlated IN, ANY or ALL, whose NULL rule
+  // holds within each group of build rows sharing the probe row's correlation keys.
+  auto const null_safe = [](auto const& condition) {
+    return condition.comparison == sirius::comparison_type::not_distinct_from;
+  };
   if (pairing.kind == kind::mark &&
-      !std::all_of(join.conditions.begin(), join.conditions.end(), [](auto const& condition) {
-        return condition.comparison == sirius::comparison_type::not_distinct_from;
-      })) {
-    why = "Meld does not support a MARK join whose mark can be NULL";
+      std::any_of(join.conditions.begin(), join.conditions.end(), null_safe) &&
+      !std::all_of(join.conditions.begin(), join.conditions.end(), null_safe)) {
+    why = "Meld does not support a correlated MARK join";
     return std::nullopt;
   }
   if (!sides_plain(join, why)) { return std::nullopt; }

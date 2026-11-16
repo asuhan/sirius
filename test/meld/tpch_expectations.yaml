@@ -72,12 +72,9 @@ queries:
     in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION, UNGROUPED_AGGREGATE]
     with_sirius: []
   Q16:
-    in_meld: [FILTER, HASH_JOIN]
+    in_meld: [FILTER, FILTER, HASH_JOIN, HASH_JOIN, PROJECTION]
     with_sirius:
-      - [FILTER, "the aggregate above it stays with Sirius"]
       - [HASH_GROUP_BY, "it computes a DISTINCT or STDDEV aggregate, which Meld is not given"]
-      - [HASH_JOIN, "Meld is not given a MARK join whose mark can be NULL"]
-      - [PROJECTION, "the aggregate above it stays with Sirius"]
   Q17:
     in_meld: [FILTER, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION, PROJECTION, UNGROUPED_AGGREGATE]
     with_sirius:
