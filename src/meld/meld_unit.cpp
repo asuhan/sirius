@@ -31,6 +31,7 @@
 #include <cudf/reduction.hpp>
 #include <cudf/scalar/scalar.hpp>
 #include <cudf/strings/strings_column_view.hpp>
+#include <cudf/transform.hpp>
 #include <cudf/types.hpp>
 #include <cudf/utilities/error.hpp>
 #include <cudf/utilities/memory_resource.hpp>
@@ -72,6 +73,7 @@
 #include <numeric>
 #include <optional>
 #include <string_view>
+#include <utility>
 
 namespace sirius::meld {
 
@@ -239,6 +241,7 @@ cudf::table_view gpu_view_of(cucascade::read_only_data_batch const& batch)
 std::optional<cudf::data_type> cudf_type_of(arrow::DataType const& type)
 {
   switch (type.id()) {
+    case arrow::Type::BOOL: return cudf::data_type{cudf::type_id::BOOL8};
     case arrow::Type::INT8: return cudf::data_type{cudf::type_id::INT8};
     case arrow::Type::INT16: return cudf::data_type{cudf::type_id::INT16};
     case arrow::Type::INT32: return cudf::data_type{cudf::type_id::INT32};
@@ -275,7 +278,8 @@ std::size_t column_of(arrow::Field const& field, std::vector<std::string> const&
 cudf::data_type read_type(arrow::Field const& field)
 {
   auto type = cudf_type_of(*field.type());
-  if (!type) {
+  // Meld reads a boolean a bit a row, as Arrow holds one, where cuDF holds a byte.
+  if (!type || type->id() == cudf::type_id::BOOL8) {
     throw internal_exception("Meld reads '{}' as {}, which Sirius has no column of",
                              field.name(),
                              field.type()->ToString());
@@ -440,6 +444,24 @@ mlir::meld::BoundTable bind_compressed_batch(session& session,
   return bound;
 }
 
+/// The first @p bits bits of @p bits_buffer, in whole padded words as cuDF reads a bitmask, where
+/// Meld allocates only the bytes that hold them.
+rmm::device_buffer padded_bits(mlir::meld::DataBuffer const& bits_buffer,
+                               std::size_t bits,
+                               std::string const& name,
+                               ::cuda::stream_ref stream,
+                               ::cuda::mr::device_resource_ref const& mr)
+{
+  auto const held = (bits + 7) / 8;
+  if (std::cmp_less(bits_buffer.bytes, held)) {
+    throw internal_exception("Meld answers '{}' with too few bits", name);
+  }
+  rmm::device_buffer padded(cudf::bitmask_allocation_size_bytes(bits), stream, mr);
+  CUDF_CUDA_TRY(
+    cudaMemcpyAsync(padded.data(), bits_buffer.data, held, cudaMemcpyDefault, stream.get()));
+  return padded;
+}
+
 /// Meld's answer, which it left on the GPU, copied there into columns allocated from @p mr.
 std::unique_ptr<cudf::table> to_cudf(mlir::meld::BoundTable const& answer,
                                      ::cuda::stream_ref stream,
@@ -461,19 +483,12 @@ std::unique_ptr<cudf::table> to_cudf(mlir::meld::BoundTable const& answer,
     rmm::device_buffer padded;
     cudf::bitmask_type const* mask = nullptr;
     cudf::size_type nulls          = 0;
+    auto const bits = static_cast<std::size_t>(offset) + static_cast<std::size_t>(rows);
     if (chunk.validity.present()) {
-      auto const bits = static_cast<std::size_t>(offset) + static_cast<std::size_t>(rows);
-      auto const held = (bits + 7) / 8;
-      if (static_cast<std::size_t>(chunk.validity.bytes) < held) {
-        throw internal_exception("Meld answers '{}' with too few validity bits",
-                                 column.field->name());
-      }
-      padded = rmm::device_buffer(cudf::bitmask_allocation_size_bytes(bits), stream, mr);
-      CUDF_CUDA_TRY(
-        cudaMemcpyAsync(padded.data(), chunk.validity.data, held, cudaMemcpyDefault, stream.get()));
-      mask  = static_cast<cudf::bitmask_type const*>(padded.data());
-      nulls = chunk.nullCount >= 0 ? static_cast<cudf::size_type>(chunk.nullCount)
-                                   : cudf::null_count(mask, offset, offset + rows, stream);
+      padded = padded_bits(chunk.validity, bits, column.field->name(), stream, mr);
+      mask   = static_cast<cudf::bitmask_type const*>(padded.data());
+      nulls  = chunk.nullCount >= 0 ? static_cast<cudf::size_type>(chunk.nullCount)
+                                    : cudf::null_count(mask, offset, offset + rows, stream);
     }
     if (type->id() == cudf::type_id::STRING) {
       cudf::column_view offsets(
@@ -481,6 +496,16 @@ std::unique_ptr<cudf::table> to_cudf(mlir::meld::BoundTable const& answer,
       cudf::column_view view(
         *type, rows, chunk.channels.front().buffer.data, mask, nulls, offset, {offsets});
       columns.push_back(std::make_unique<cudf::column>(view, stream, mr));
+      continue;
+    }
+    if (type->id() == cudf::type_id::BOOL8) {
+      auto const values = padded_bits(chunk.values, bits, column.field->name(), stream, mr);
+      auto bools        = cudf::mask_to_bools(
+        static_cast<cudf::bitmask_type const*>(values.data()), offset, offset + rows, stream, mr);
+      if (mask) {
+        bools->set_null_mask(cudf::copy_bitmask(mask, offset, offset + rows, stream, mr), nulls);
+      }
+      columns.push_back(std::move(bools));
       continue;
     }
     cudf::column_view view(*type, rows, chunk.values.data, mask, nulls, offset);
