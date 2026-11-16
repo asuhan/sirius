@@ -391,7 +391,7 @@ TEST_CASE("write_meld_plan writes a NOT that Meld runs", "[meld_plan_writer]")
   ast::node filter(std::move(negation));
   sirius::meld::meld_chain chain;
   chain.input_types = {f64};
-  chain.steps.push_back({&filter, {}});
+  chain.steps.emplace_back(sirius::meld::meld_chain::filter{&filter});
   chain.aggregate = {{}, {{kind::sum, 0}, {kind::count_star}}};
   std::string why;
   auto plan = sirius::meld::write_meld_plan(chain, why);

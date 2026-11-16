@@ -124,12 +124,29 @@ std::optional<partial_aggregate> partial_of(op::sirius_physical_grouped_aggregat
   return partial;
 }
 
-/// The inner join Meld runs in place of @p join, or nothing, saying why in @p why.
+/// The join Meld runs in place of @p join, or nothing, saying why in @p why.
 std::optional<meld_chain::batch_join> join_of(op::sirius_physical_hash_join const& join,
                                               std::string& why)
 {
-  if (join.join_type != duckdb::JoinType::INNER) {
-    why = "Meld does not support a " + duckdb::JoinTypeToString(join.join_type) + " join";
+  using kind = meld_chain::join_kind;
+  meld_chain::batch_join pairing;
+  switch (join.join_type) {
+    case duckdb::JoinType::INNER: pairing.kind = kind::inner; break;
+    case duckdb::JoinType::LEFT: pairing.kind = kind::left; break;
+    case duckdb::JoinType::SEMI: pairing.kind = kind::semi; break;
+    case duckdb::JoinType::ANTI: pairing.kind = kind::anti; break;
+    case duckdb::JoinType::MARK: pairing.kind = kind::mark; break;
+    default:
+      why = "Meld does not support a " + duckdb::JoinTypeToString(join.join_type) + " join";
+      return std::nullopt;
+  }
+  // A mark is NULL where a build row's key is, which a build split by key across partitions
+  // leaves each of them to learn of the others.
+  if (pairing.kind == kind::mark &&
+      !std::all_of(join.conditions.begin(), join.conditions.end(), [](auto const& condition) {
+        return condition.comparison == sirius::comparison_type::not_distinct_from;
+      })) {
+    why = "Meld does not support a MARK join whose mark can be NULL";
     return std::nullopt;
   }
   for (auto const& side : join.children) {
@@ -138,7 +155,6 @@ std::optional<meld_chain::batch_join> join_of(op::sirius_physical_hash_join cons
       return std::nullopt;
     }
   }
-  meld_chain::batch_join pairing;
   auto const& build_types = join.children[1]->types;
   pairing.build_types.assign(build_types.begin(), build_types.end());
   for (auto const& condition : join.conditions) {
@@ -147,8 +163,11 @@ std::optional<meld_chain::batch_join> join_of(op::sirius_physical_hash_join cons
   for (auto column : join.lhs_output_columns.col_idxs) {
     pairing.probe_columns.push_back(static_cast<std::uint32_t>(column));
   }
-  for (auto column : join.rhs_output_columns.col_idxs) {
-    pairing.build_columns.push_back(static_cast<std::uint32_t>(column));
+  // A join names the build's columns whether or not its kind yields them.
+  if (pairing.kind == kind::inner || pairing.kind == kind::left) {
+    for (auto column : join.rhs_output_columns.col_idxs) {
+      pairing.build_columns.push_back(static_cast<std::uint32_t>(column));
+    }
   }
   return pairing;
 }

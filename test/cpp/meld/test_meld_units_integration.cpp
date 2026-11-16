@@ -34,6 +34,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -497,6 +498,71 @@ TEST_CASE_METHOD(MeldUnitsFixture,
                          << sirius::meld::meld_unit::batches_run() - batches);
     CHECK(built > 0);
     CHECK(sirius::meld::meld_unit::batches_run() - batches > 2 * built);
+  }
+}
+
+TEST_CASE_METHOD(MeldUnitsFixture,
+                 "Meld runs the hash joins beside the inner one",
+                 "[meld_units][integration]")
+{
+  // Some orders have no lines and some lines no order; o_limit is NULL for every seventh order.
+  run_ok(
+    "CREATE TABLE orders AS SELECT (i * 3)::BIGINT AS o_orderkey, "
+    "CASE WHEN i % 7 = 0 THEN NULL ELSE (i % 40)::DOUBLE END AS o_limit "
+    "FROM range(20000) t(i);");
+  run_ok("CHECKPOINT;");
+  auto const kinds_in_meld = [] {
+    std::vector<std::string> kinds;
+    for (auto const& placed : sirius::meld::latest_placements()) {
+      if (placed.type == sirius::op::SiriusPhysicalOperatorType::HASH_JOIN) {
+        kinds.push_back(placed.in_meld() ? "in Meld" : placed.why);
+      }
+    }
+    return kinds;
+  };
+  SECTION("a left join, with a condition beside the key")
+  {
+    compare_gpu_vs_cpu_ordered(
+      "SELECT l_orderkey, l_quantity, o_limit FROM lineitem "
+      "LEFT JOIN orders ON l_orderkey = o_orderkey AND l_quantity < o_limit "
+      "ORDER BY l_orderkey, l_quantity");
+    CHECK(kinds_in_meld() == std::vector<std::string>{"in Meld"});
+  }
+  SECTION("a semi join")
+  {
+    compare_in_meld(
+      "SELECT l_linenumber, count(*), sum(l_extendedprice) FROM lineitem "
+      "WHERE l_orderkey IN (SELECT o_orderkey FROM orders WHERE o_limit > 10) "
+      "GROUP BY l_linenumber");
+    CHECK(kinds_in_meld() == std::vector<std::string>{"in Meld"});
+  }
+  SECTION("an anti join")
+  {
+    compare_in_meld(
+      "SELECT l_linenumber, count(*), sum(l_extendedprice) FROM lineitem "
+      "WHERE NOT EXISTS (SELECT 1 FROM orders WHERE o_orderkey = l_orderkey) "
+      "GROUP BY l_linenumber");
+    CHECK(kinds_in_meld() == std::vector<std::string>{"in Meld"});
+  }
+  SECTION("the mark join of a correlated EXISTS")
+  {
+    compare_in_meld(
+      "SELECT o_orderkey, o_limit, EXISTS (SELECT 1 FROM lineitem "
+      "WHERE l_orderkey = o_orderkey AND l_quantity > o_limit) AS late FROM orders");
+    auto const kinds = kinds_in_meld();
+    INFO(Catch::Detail::stringify(kinds));
+    CHECK(std::count(kinds.begin(), kinds.end(), "in Meld") > 0);
+  }
+  SECTION("the mark join of a correlated EXISTS, against no rows")
+  {
+    run_ok("CREATE TABLE no_lines AS SELECT * FROM lineitem LIMIT 0;");
+    run_ok("CHECKPOINT;");
+    compare_in_meld(
+      "SELECT o_orderkey, o_limit, EXISTS (SELECT 1 FROM no_lines "
+      "WHERE l_orderkey = o_orderkey AND l_quantity > o_limit) AS late FROM orders");
+    auto const kinds = kinds_in_meld();
+    INFO(Catch::Detail::stringify(kinds));
+    CHECK(std::count(kinds.begin(), kinds.end(), "in Meld") > 0);
   }
 }
 

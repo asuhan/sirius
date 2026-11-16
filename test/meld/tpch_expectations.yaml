@@ -13,30 +13,27 @@ queries:
     in_meld: [HASH_GROUP_BY, PROJECTION, PROJECTION, PROJECTION]
     with_sirius: []
   Q02:
-    in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
+    in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
     with_sirius:
       - [FILTER, "Meld is not offered it"]
       - [HASH_GROUP_BY, "Meld is not offered it"]
-      - [HASH_JOIN, "Meld is not offered it"]
       - [PROJECTION, "Meld is not offered it"]
       - [PROJECTION, "Meld is not offered it"]
   Q02_parquet:
-    in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
+    in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
     with_sirius:
       - [FILTER, "Meld is not offered it"]
       - [HASH_GROUP_BY, "Meld is not offered it"]
-      - [HASH_JOIN, "Meld is not offered it"]
       - [PROJECTION, "Meld is not offered it"]
   Q03:
     in_meld: [FILTER, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
     with_sirius: []
   Q04:
-    in_meld: [FILTER, HASH_JOIN, PROJECTION]
+    in_meld: [FILTER, HASH_JOIN, HASH_JOIN, PROJECTION]
     with_sirius:
       - [FILTER, "Meld is not offered it"]
       - [HASH_GROUP_BY, "Meld is not offered it"]
       - [HASH_GROUP_BY, "its input is not filters and projections over a table scan"]
-      - [HASH_JOIN, "Meld is not offered it"]
   Q05:
     in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION]
     with_sirius: []
@@ -100,46 +97,41 @@ queries:
     with_sirius:
       - [FILTER, "the aggregate above it stays with Sirius"]
       - [HASH_GROUP_BY, "it computes a DISTINCT or STDDEV aggregate, which Meld is not given"]
-      - [HASH_JOIN, "Meld is not given a MARK join"]
+      - [HASH_JOIN, "Meld is not given a MARK join whose mark can be NULL"]
       - [PROJECTION, "the aggregate above it stays with Sirius"]
   Q17:
     in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION, PROJECTION]
     with_sirius:
       - [FILTER, "Meld is not offered it"]
       - [HASH_GROUP_BY, "Meld is not offered it"]
-      - [HASH_JOIN, "Meld is not offered it"]
+      - [HASH_JOIN, "Meld is not given a RIGHT join"]
       - [UNGROUPED_AGGREGATE, "its input is not filters and projections over a table scan"]
   Q18:
-    in_meld: [FILTER, HASH_GROUP_BY, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, PROJECTION]
-    with_sirius:
-      - [HASH_JOIN, "Meld is not given a SEMI join"]
+    in_meld: [FILTER, HASH_GROUP_BY, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION]
+    with_sirius: []
   Q19:
     in_meld: [FILTER, FILTER, FILTER, HASH_JOIN, PROJECTION, UNGROUPED_AGGREGATE]
     with_sirius: []
   Q20:
-    in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
+    in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
     with_sirius:
       - [FILTER, "Meld is not offered it"]
       - [HASH_GROUP_BY, "Meld is not offered it"]
+      - [HASH_JOIN, "Meld is not given a RIGHT join"]
       - [HASH_JOIN, "Meld is not given a RIGHT_SEMI join"]
-      - [HASH_JOIN, "Meld is not given a SEMI join"]
-      - [HASH_JOIN, "Meld is not offered it"]
   Q21:
-    in_meld: [FILTER, FILTER, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
+    in_meld: [FILTER, FILTER, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
     with_sirius:
       - [FILTER, "Meld is not offered it"]
       - [FILTER, "Meld is not offered it"]
       - [HASH_GROUP_BY, "Meld is not offered it"]
       - [HASH_GROUP_BY, "Meld is not offered it"]
       - [HASH_GROUP_BY, "its input is not filters and projections over a table scan"]
-      - [HASH_JOIN, "Meld is not offered it"]
-      - [HASH_JOIN, "Meld is not offered it"]
   Q22:
-    in_meld: [FILTER, FILTER, HASH_JOIN, PROJECTION, PROJECTION, PROJECTION, PROJECTION, UNGROUPED_AGGREGATE]
+    in_meld: [FILTER, FILTER, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION, PROJECTION, PROJECTION, UNGROUPED_AGGREGATE]
     with_sirius:
       - [FILTER, "Meld is not offered it"]
       - [HASH_GROUP_BY, "Meld is not offered it"]
       - [HASH_GROUP_BY, "its input is not filters and projections over a table scan"]
-      - [HASH_JOIN, "Meld is not offered it"]
       - [NESTED_LOOP_JOIN, "Meld is not offered it"]
       - [PROJECTION, "Meld is not offered it"]

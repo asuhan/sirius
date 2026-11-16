@@ -3384,8 +3384,26 @@ std::unique_ptr<operator_data> sirius_physical_hash_join::execute(const operator
 {
   nvtx_scoped_range nvtx_range{"sirius_physical_hash_join::execute"};
 #ifdef SIRIUS_WITH_MELD_UNITS
-  if (meld && _join_mode != HASH_JOIN_MODE::BUILD_PROBE) {
-    return meld->execute(input_data, stream, batch_telemetry());
+  if (meld) {
+    // The empty-build latch, below, hands a MARK join its probe batches alone.
+    auto const& batches =
+      dynamic_cast<const pipelineable_operator_data&>(input_data).get_read_only_batches();
+    if (_mark_build_empty.load(std::memory_order_acquire) && batches.size() == 1) {
+      auto const& probe = batches[0];
+      auto* space       = probe.get_memory_space();
+      auto empty_build  = sirius::make_empty_table(children[1]->get_types());
+      std::vector<std::shared_ptr<cucascade::data_batch>> answers;
+      answers.push_back(make_data_batch(
+        meld->run(
+          get_cudf_table_view(probe), empty_build->view(), stream, space->get_default_allocator()),
+        *space,
+        stream,
+        batch_telemetry()));
+      return std::make_unique<pipelineable_operator_data>(std::move(answers));
+    }
+    if (_join_mode != HASH_JOIN_MODE::BUILD_PROBE) {
+      return meld->execute(input_data, stream, batch_telemetry());
+    }
   }
 #endif
   auto& input               = dynamic_cast<const pipelineable_operator_data&>(input_data);
