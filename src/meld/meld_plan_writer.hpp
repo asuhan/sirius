@@ -58,6 +58,9 @@ struct meld_chain {
     /// semi, anti or mark join has none, and then a mark join's mark.
     std::vector<std::uint32_t> probe_columns;
     std::vector<std::uint32_t> build_columns;
+    /// Whether Meld is to pair the rows by keys the conditions hold equal, as a hash join does,
+    /// rather than try every pair, as a nested loop join does.
+    bool by_key = true;
   };
 
   /// Keeps its input's columns, of the rows @p condition holds for.
