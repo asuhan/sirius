@@ -860,7 +860,7 @@ TEST_CASE("write_meld_plan writes rows of BOOLEANs that Meld answers", "[meld_pl
   ast::node less{std::move(below)};
   sirius::meld::meld_chain chain;
   chain.input_types = {i64};
-  chain.steps.push_back({nullptr, {&less}});
+  chain.steps.emplace_back(sirius::meld::meld_chain::projection{{&less}});
   std::string why;
   auto plan = sirius::meld::write_meld_plan(chain, why);
   INFO(why);
@@ -903,7 +903,8 @@ TEST_CASE("write_meld_plan writes an inner join that Meld runs", "[meld_plan_wri
     ast::function_call(sirius::function_id::add, std::move(terms), f64));
   sirius::meld::meld_chain chain;
   chain.input_types = {i64, f64};
-  chain.join        = {{i64, f64}, {&same_key, &below}, {1}, {1}};
+  chain.join        = {
+    sirius::meld::meld_chain::join_kind::inner, {i64, f64}, {&same_key, &below}, {1}, {1}};
   chain.steps.emplace_back(
     sirius::meld::meld_chain::projection{{x_of.get(), y_of.get(), total.get()}});
   std::string why;
@@ -945,12 +946,84 @@ TEST_CASE("write_meld_plan writes an inner join that Meld runs", "[meld_plan_wri
     rmm::out_of_memory);
 }
 
+TEST_CASE("write_meld_plan writes the joins beside the inner one that Meld runs",
+          "[meld_plan_writer]")
+{
+  // The batch (k, x) against the build (k, y), on k = k or on k IS NOT DISTINCT FROM k.
+  using join_kind = sirius::meld::meld_chain::join_kind;
+  using rows      = std::multiset<std::pair<std::optional<double>, std::optional<double>>>;
+  auto const i64  = logical_type::make(type_id::BIGINT);
+  sirius::join_condition equal{ref(0, i64), ref(0, i64), sirius::comparison_type::equal};
+  sirius::join_condition not_distinct{
+    ref(0, i64), ref(0, i64), sirius::comparison_type::not_distinct_from};
+
+  auto probe_keys = longs({1, 2, std::nullopt, 4});
+  auto x          = doubles({10.0, 20.0, 30.0, 40.0});
+  auto build_keys = longs({1, 1, 4, 5, std::nullopt});
+  auto y          = doubles({100.0, 101.0, 400.0, 500.0, 900.0});
+  cudf::table_view batch({probe_keys->view(), x->view()});
+  cudf::table_view build({build_keys->view(), y->view()});
+
+  // The batch's x, and the build's y or the mark, of what @p kind yields on @p condition.
+  auto run = [&](join_kind kind, sirius::join_condition const& condition) {
+    sirius::meld::meld_chain chain;
+    chain.input_types = {i64, f64};
+    chain.join        = {
+      kind,
+      {i64, f64},
+      {&condition},
+      {1},
+      kind == join_kind::left ? std::vector<std::uint32_t>{1} : std::vector<std::uint32_t>{}};
+    std::string why;
+    auto plan = sirius::meld::write_meld_plan(chain, why);
+    INFO(why);
+    REQUIRE(plan);
+    auto unit =
+      sirius::meld::meld_unit::check(plan->text, plan->column_names, plan->build_column_names, why);
+    INFO(plan->text);
+    INFO(why);
+    REQUIRE(unit);
+    auto answer =
+      unit->run(batch, build, cudf::get_default_stream(), cudf::get_current_device_resource_ref());
+    auto xs = host_values<double>(answer->view().column(0));
+    std::vector<std::optional<double>> second(xs.size());
+    if (kind == join_kind::left) {
+      second = host_values<double>(answer->view().column(1));
+    } else if (kind == join_kind::mark) {
+      CHECK(unit->answer_types().back() == cudf::data_type{cudf::type_id::BOOL8});
+      auto marks = host_values<std::uint8_t>(answer->view().column(1));
+      for (std::size_t at = 0; at < marks.size(); ++at) {
+        if (marks[at]) { second[at] = *marks[at]; }
+      }
+    }
+    rows answered;
+    for (std::size_t at = 0; at < xs.size(); ++at) {
+      answered.insert({xs[at], second[at]});
+    }
+    return answered;
+  };
+
+  CHECK(run(join_kind::semi, equal) == rows{{10.0, std::nullopt}, {40.0, std::nullopt}});
+  CHECK(run(join_kind::anti, equal) == rows{{20.0, std::nullopt}, {30.0, std::nullopt}});
+  CHECK(
+    run(join_kind::left, equal) ==
+    rows{{10.0, 100.0}, {10.0, 101.0}, {20.0, std::nullopt}, {30.0, std::nullopt}, {40.0, 400.0}});
+  // A NULL is not distinct from a NULL, so the third row matches the build's last.
+  CHECK(run(join_kind::semi, not_distinct) ==
+        rows{{10.0, std::nullopt}, {30.0, std::nullopt}, {40.0, std::nullopt}});
+  CHECK(run(join_kind::mark, not_distinct) ==
+        rows{{10.0, 1.0}, {20.0, 0.0}, {30.0, 1.0}, {40.0, 1.0}});
+  // NOT IN's NULLs: a row matching nothing compared NULL against the build's NULL key.
+  CHECK(run(join_kind::mark, equal) ==
+        rows{{10.0, 1.0}, {20.0, std::nullopt}, {30.0, std::nullopt}, {40.0, 1.0}});
+}
+
 TEST_CASE("write_meld_plan does not hand Meld a join it would not hash", "[meld_plan_writer]")
 {
   sirius::join_condition same{ref(0), ref(0), sirius::comparison_type::equal};
   sirius::meld::meld_chain chain;
   chain.input_types = {f64};
-  chain.join        = {{f64}, {&same}, {0}, {0}};
+  chain.join        = {sirius::meld::meld_chain::join_kind::inner, {f64}, {&same}, {0}, {0}};
   std::string why;
   CHECK_FALSE(sirius::meld::write_meld_plan(chain, why));
   CHECK(why == "Meld hashes a join on integer and date keys only");
