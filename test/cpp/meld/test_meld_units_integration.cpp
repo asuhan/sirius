@@ -599,6 +599,30 @@ TEST_CASE_METHOD(MeldUnitsFixture,
   CHECK(sirius::meld::meld_unit::runs_overflowed() > before);
 }
 
+TEST_CASE_METHOD(MeldUnitsFixture, "Meld runs integer arithmetic", "[meld_units][integration]")
+{
+  run_ok(
+    "CREATE TABLE ints AS SELECT (i % 7)::INTEGER AS k, (i - 100000)::INTEGER AS v, "
+    "(i * 40000000000)::BIGINT AS w FROM range(200000) t(i);");
+  compare_in_meld(
+    "SELECT k, v + k, v * k, v - 2147000000, w * 1000, w - v FROM ints WHERE v > -50000");
+}
+
+TEST_CASE_METHOD(MeldUnitsFixture,
+                 "Meld leaves DuckDB to raise an integer overflow",
+                 "[meld_units][integration]")
+{
+  run_ok(
+    "CREATE TABLE huge_ints AS SELECT "
+    "(CASE WHEN i = 777 THEN 2000000000 ELSE i END)::INTEGER AS v FROM range(200000) t(i);");
+  run_ok("SET enable_duckdb_fallback = true;");
+  auto const before = sirius::meld::meld_unit::runs_overflowed();
+  auto result       = con->Query("SELECT v + v FROM huge_ints WHERE v > 0");
+  REQUIRE(result->HasError());
+  CHECK_THAT(result->GetError(), Catch::Matchers::ContainsSubstring("Overflow"));
+  CHECK(sirius::meld::meld_unit::runs_overflowed() > before);
+}
+
 TEST_CASE_METHOD(MeldUnitsFixture,
                  "Meld does not support a sum of BIGINT",
                  "[meld_units][integration]")

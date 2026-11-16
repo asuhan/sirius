@@ -536,6 +536,53 @@ TEST_CASE("write_meld_plan writes a decimal product capped at 38 digits that Mel
   CHECK_THROWS_AS(run_over({1, ten_to_32 * 100000}), sirius::not_implemented_exception);
 }
 
+TEST_CASE("write_meld_plan writes integer arithmetic that Meld checks", "[meld_plan_writer]")
+{
+  // SELECT x + y, x * y, over INTEGERs x and y.
+  auto const integer = logical_type::make(type_id::INTEGER);
+  auto arithmetic    = [&](sirius::function_id id) {
+    std::vector<std::unique_ptr<ast::node>> operands;
+    operands.push_back(ref(0, integer));
+    operands.push_back(ref(1, integer));
+    return ast::node(ast::function_call(id, std::move(operands), integer));
+  };
+  ast::node sum     = arithmetic(sirius::function_id::add);
+  ast::node product = arithmetic(sirius::function_id::mul);
+  sirius::meld::meld_chain chain;
+  chain.input_types = {integer, integer};
+  chain.steps.emplace_back(sirius::meld::meld_chain::projection{{&sum, &product}});
+  std::string why;
+  auto plan = sirius::meld::write_meld_plan(chain, why);
+  INFO(why);
+  REQUIRE(plan);
+  auto unit = sirius::meld::meld_unit::check(plan->text, plan->column_names, why);
+  INFO(plan->text);
+  INFO(why);
+  REQUIRE(unit);
+  auto const i32_type = cudf::data_type{cudf::type_id::INT32};
+  CHECK(unit->answer_types() == std::vector<cudf::data_type>{i32_type, i32_type});
+
+  auto const stream = cudf::get_default_stream();
+  auto run_over     = [&](std::vector<std::optional<std::int64_t>> const& xs,
+                      std::vector<std::optional<std::int64_t>> const& ys) {
+    auto x = cudf::cast(longs(xs)->view(), i32_type, stream);
+    auto y = cudf::cast(longs(ys)->view(), i32_type, stream);
+    cudf::table_view batch({x->view(), y->view()});
+    return unit->run(batch, stream, cudf::get_current_device_resource_ref());
+  };
+
+  // Up to the limits of an INTEGER, and a NULL that would overflow were it a value.
+  auto answer = run_over({2147483646, -46341, std::nullopt}, {1, 46340, 2147483647});
+  CHECK(host_values<std::int32_t>(answer->view().column(0)) ==
+        std::vector<std::optional<std::int32_t>>{2147483647, -1, std::nullopt});
+  CHECK(host_values<std::int32_t>(answer->view().column(1)) ==
+        std::vector<std::optional<std::int32_t>>{2147483646, -2147441940, std::nullopt});
+
+  // One past, and DuckDB raises the overflow.
+  CHECK_THROWS_AS(run_over({1, 2147483647}, {1, 1}), sirius::not_implemented_exception);
+  CHECK_THROWS_AS(run_over({1, 65536}, {1, 65536}), sirius::not_implemented_exception);
+}
+
 TEST_CASE("write_meld_plan does not hand Meld a sum of BIGINT", "[meld_plan_writer]")
 {
   sirius::meld::meld_chain chain;
