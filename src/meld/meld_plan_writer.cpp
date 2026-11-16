@@ -847,7 +847,9 @@ class plan_builder {
                   meld_type(left.type, false) == meld_type(right.type, false);
         holds.push_back(comparison(condition->comparison, std::move(left), std::move(right)));
       }
-      if (!hashed) { refuse("Meld hashes a join on integer, date and decimal keys only"); }
+      if (join.by_key && !hashed) {
+        refuse("Meld hashes a join on integer, date and decimal keys only");
+      }
       mlir::meld::YieldOp::create(_builder, _loc, logical("and", holds).ir);
     }
 
