@@ -90,6 +90,12 @@ bool is_float(sirius::logical_type const& type)
   return type.id() == type_id::FLOAT || type.id() == type_id::DOUBLE;
 }
 
+bool is_integer(sirius::logical_type const& type)
+{
+  return type.id() == type_id::TINYINT || type.id() == type_id::SMALLINT ||
+         type.id() == type_id::INTEGER || type.id() == type_id::BIGINT;
+}
+
 /// A value in a region, and the Sirius type of it. A string literal is of no column's type until
 /// Meld compares it against one.
 struct value {
@@ -673,24 +679,24 @@ class plan_builder {
       }
     }
 
-    // Floating point and decimals only: integer arithmetic overflows differently in Meld than in
-    // DuckDB. A decimal result is typed wide enough for its operands, so it does not overflow,
-    // unless DuckDB capped it and checks it: a product of operands of up to 18 digits at 18, which
-    // Meld checks as DuckDB does, as it checks any result typed narrower than its operands; or a
-    // result at 38, which Meld checks too, a run it overflows falling back to DuckDB. Division is
-    // of floating point only, which divides by zero as IEEE 754 says, as cuDF does and as DuckDB
-    // does with ieee_floating_point_ops on, its default. With it off DuckDB answers NULL; Sirius
-    // does not read the setting.
+    // Meld checks integer arithmetic for overflow, as DuckDB does, and a decimal result DuckDB
+    // capped and checks: a product of operands of up to 18 digits at 18, as it checks any result
+    // typed narrower than its operands, or a result at 38. A run that overflows falls back to
+    // DuckDB to raise its error. A decimal result typed wide enough for its operands does not
+    // overflow. Division is of floating point only, which divides by zero as IEEE 754 says, as cuDF
+    // does and as DuckDB does with ieee_floating_point_ops on, its default. With it off DuckDB
+    // answers NULL; Sirius does not read the setting.
     static std::map<sirius::function_id, char const*> const names = {
       {sirius::function_id::add, "add"},
       {sirius::function_id::sub, "subtract"},
       {sirius::function_id::mul, "multiply"},
       {sirius::function_id::div, "divide"},
     };
-    auto found         = names.find(fn.function());
-    bool const decimal = is_decimal(fn.return_type()) && fn.function() != sirius::function_id::div;
+    auto found       = names.find(fn.function());
+    bool const exact = (is_decimal(fn.return_type()) || is_integer(fn.return_type())) &&
+                       fn.function() != sirius::function_id::div;
     if (found == names.end() || fn.arguments().size() != 2 ||
-        !(is_float(fn.return_type()) || decimal)) {
+        !(is_float(fn.return_type()) || exact)) {
       refuse("Meld does not support the function {}",
              sirius::to_duckdb_function_name(fn.function()));
     }
