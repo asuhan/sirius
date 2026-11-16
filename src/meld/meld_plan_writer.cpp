@@ -537,6 +537,12 @@ class plan_builder {
     return logical(conj.op == sirius::ast::conjunction::kind::op_and ? "and" : "or", args);
   }
 
+  value emit(sirius::ast::unary_op const& op)
+  {
+    if (op.op != sirius::ast::unary_op::kind::op_not) { refuse("Meld does not test for NULL"); }
+    return negated(emit(*op.child));
+  }
+
   value emit(sirius::ast::between const& range)
   {
     auto input = emit(*range.input);

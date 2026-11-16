@@ -383,6 +383,33 @@ TEST_CASE("write_meld_plan writes a filter, a projection and aggregates that Mel
   CHECK(scalar_at<double>(answer->view().column(3)) == 32.0);
 }
 
+TEST_CASE("write_meld_plan writes a NOT that Meld runs", "[meld_plan_writer]")
+{
+  ast::unary_op negation;
+  negation.op    = ast::unary_op::kind::op_not;
+  negation.child = less_than(ref(0), literal(24.0));
+  ast::node filter(std::move(negation));
+  sirius::meld::meld_chain chain;
+  chain.input_types = {f64};
+  chain.steps.emplace_back(sirius::meld::meld_chain::filter{&filter});
+  chain.aggregate = {{}, {{kind::sum, 0}, {kind::count_star}}};
+  std::string why;
+  auto plan = sirius::meld::write_meld_plan(chain, why);
+  INFO(why);
+  REQUIRE(plan);
+  auto unit = sirius::meld::meld_unit::check(plan->text, plan->column_names, why);
+  INFO(plan->text);
+  INFO(why);
+  REQUIRE(unit);
+
+  auto x = doubles({1.0, 30.0, 2.5, 40.0});
+  cudf::table_view batch({x->view()});
+  auto answer =
+    unit->run(batch, cudf::get_default_stream(), cudf::get_current_device_resource_ref());
+  CHECK(scalar_at<double>(answer->view().column(0)) == 30.0 + 40.0);
+  CHECK(scalar_at<std::int64_t>(answer->view().column(1)) == 2);
+}
+
 TEST_CASE("write_meld_plan writes a Q6 of doubles that Meld runs", "[meld_plan_writer]")
 {
   q6 query;
