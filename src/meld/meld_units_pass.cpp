@@ -361,8 +361,8 @@ bool is_scan(op::sirius_physical_operator const& op)
 struct chain {
   std::vector<op::sirius_physical_operator*> steps;
   /// What the unit reads the batches of: a table scan, a CTE's scan, a join or what passes on its
-  /// batches, the dynamic filter a join applies to one of these, or, for a unit answering rows,
-  /// the merge of an aggregate's partials.
+  /// batches, a count join, the dynamic filter a join applies to one of these, or, for a unit
+  /// answering rows, the merge of an aggregate's partials.
   op::sirius_physical_operator* source = nullptr;
 };
 
@@ -422,6 +422,7 @@ std::optional<chain> chain_from(op::sirius_physical_operator& top, bool from_mer
   };
   bool const readable =
     is_scan(*below) || is_join(rows_of(*below)) ||
+    below->type == SiriusPhysicalOperatorType::DENSE_COUNT_JOIN ||
     below->type == SiriusPhysicalOperatorType::CTE_SCAN || (from_merges && is_merge(*below)) ||
     (below->type == SiriusPhysicalOperatorType::DYNAMIC_FILTER && below->children.size() == 1 &&
      dynamically_filtered(*below->children.front()));

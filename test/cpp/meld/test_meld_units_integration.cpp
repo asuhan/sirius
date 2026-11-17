@@ -750,6 +750,13 @@ TEST_CASE_METHOD(MeldUnitsFixture,
                     " AS c_count FROM cust LEFT JOIN ord ON c_id = o_cust GROUP BY c_id");
     CHECK(with_sirius() == std::vector<std::string>{"in Meld"});
   }
+  SECTION("Q13's distribution of the counts")
+  {
+    compare_in_meld(
+      "SELECT c_count, count(*) AS custdist FROM (SELECT c_id, count(o_id) AS c_count FROM cust "
+      "LEFT JOIN ord ON c_id = o_cust GROUP BY c_id) GROUP BY c_count");
+    CHECK(with_sirius() == std::vector<std::string>{"in Meld", "in Meld"});
+  }
   SECTION("a counted side of no rows")
   {
     compare_in_meld(
