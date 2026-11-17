@@ -13,20 +13,17 @@ queries:
     in_meld: [HASH_GROUP_BY, PROJECTION, PROJECTION, PROJECTION]
     with_sirius: []
   Q02:
-    in_meld: [FILTER, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION, PROJECTION, PROJECTION]
-    with_sirius:
-      - [HASH_GROUP_BY, "it is a delim join's distinct side, which Sirius runs"]
+    in_meld: [FILTER, HASH_GROUP_BY, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION, PROJECTION, PROJECTION]
+    with_sirius: []
   Q02_parquet:
-    in_meld: [FILTER, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION, PROJECTION]
-    with_sirius:
-      - [HASH_GROUP_BY, "it is a delim join's distinct side, which Sirius runs"]
+    in_meld: [FILTER, HASH_GROUP_BY, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION, PROJECTION]
+    with_sirius: []
   Q03:
     in_meld: [FILTER, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
     with_sirius: []
   Q04:
-    in_meld: [FILTER, FILTER, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, PROJECTION]
-    with_sirius:
-      - [HASH_GROUP_BY, "it is a delim join's distinct side, which Sirius runs"]
+    in_meld: [FILTER, FILTER, HASH_GROUP_BY, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, PROJECTION]
+    with_sirius: []
   Q05:
     in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION]
     with_sirius: []
@@ -70,9 +67,8 @@ queries:
     in_meld: [FILTER, FILTER, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, PROJECTION]
     with_sirius: []
   Q17:
-    in_meld: [FILTER, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION, PROJECTION, UNGROUPED_AGGREGATE]
-    with_sirius:
-      - [HASH_GROUP_BY, "it is a delim join's distinct side, which Sirius runs"]
+    in_meld: [FILTER, HASH_GROUP_BY, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION, PROJECTION, UNGROUPED_AGGREGATE]
+    with_sirius: []
   Q18:
     in_meld: [FILTER, HASH_GROUP_BY, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION]
     with_sirius: []
@@ -80,15 +76,11 @@ queries:
     in_meld: [FILTER, FILTER, FILTER, HASH_JOIN, PROJECTION, UNGROUPED_AGGREGATE]
     with_sirius: []
   Q20:
-    in_meld: [FILTER, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
-    with_sirius:
-      - [HASH_GROUP_BY, "it is a delim join's distinct side, which Sirius runs"]
+    in_meld: [FILTER, HASH_GROUP_BY, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
+    with_sirius: []
   Q21:
-    in_meld: [FILTER, FILTER, FILTER, FILTER, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
-    with_sirius:
-      - [HASH_GROUP_BY, "it is a delim join's distinct side, which Sirius runs"]
-      - [HASH_GROUP_BY, "it is a delim join's distinct side, which Sirius runs"]
+    in_meld: [FILTER, FILTER, FILTER, FILTER, HASH_GROUP_BY, HASH_GROUP_BY, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
+    with_sirius: []
   Q22:
-    in_meld: [FILTER, FILTER, FILTER, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, NESTED_LOOP_JOIN, PROJECTION, PROJECTION, PROJECTION, PROJECTION, PROJECTION, UNGROUPED_AGGREGATE]
-    with_sirius:
-      - [HASH_GROUP_BY, "it is a delim join's distinct side, which Sirius runs"]
+    in_meld: [FILTER, FILTER, FILTER, HASH_GROUP_BY, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, NESTED_LOOP_JOIN, PROJECTION, PROJECTION, PROJECTION, PROJECTION, PROJECTION, UNGROUPED_AGGREGATE]
+    with_sirius: []

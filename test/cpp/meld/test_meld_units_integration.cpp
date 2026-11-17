@@ -637,6 +637,37 @@ TEST_CASE_METHOD(MeldUnitsFixture,
   }
 }
 
+// The DISTINCT of a correlated EXISTS's domain, over keys that repeat across batches and
+// partitions, and NULL ones.
+TEST_CASE_METHOD(MeldUnitsFixture,
+                 "Meld runs the DISTINCT of a correlated EXISTS's domain",
+                 "[meld_units][integration]")
+{
+  run_ok(
+    "CREATE TABLE ord AS SELECT CASE WHEN i % 53 = 0 THEN NULL ELSE (i * 3) % 60000 END::BIGINT "
+    "AS o_orderkey, (i % 7)::INTEGER AS o_rank, (i % 5)::BIGINT AS o_part FROM range(200000) "
+    "t(i);");
+  run_ok("CHECKPOINT;");
+  sirius::test::scoped_setting small_partitions(*con, "hash_partition_bytes", 256 * 1024);
+  sirius::test::scoped_setting small_batches(*con, "scan_task_batch_size", 256 * 1024);
+  auto const with_sirius = [] {
+    std::vector<std::string> reasons;
+    for (auto const& placed : sirius::meld::latest_placements()) {
+      if (!placed.in_meld()) { reasons.push_back(placed.why); }
+    }
+    return reasons;
+  };
+  for (std::string const query :
+       {"SELECT o_part, count(*) FROM ord WHERE EXISTS (SELECT 1 FROM lineitem "
+        "WHERE l_orderkey = o_orderkey AND l_linenumber > o_rank) GROUP BY o_part",
+        "SELECT o_part, count(*) FROM ord WHERE NOT EXISTS (SELECT 1 FROM lineitem "
+        "WHERE l_orderkey = o_orderkey AND l_linenumber > o_rank) GROUP BY o_part"}) {
+    CAPTURE(query);
+    compare_in_meld(query);
+    CHECK(with_sirius() == std::vector<std::string>{});
+  }
+}
+
 TEST_CASE_METHOD(MeldUnitsFixture,
                  "Meld does not support a correlated MARK join",
                  "[meld_units][integration]")
