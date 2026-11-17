@@ -67,9 +67,8 @@ queries:
     in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION, UNGROUPED_AGGREGATE]
     with_sirius: []
   Q16:
-    in_meld: [FILTER, FILTER, HASH_JOIN, HASH_JOIN, PROJECTION]
-    with_sirius:
-      - [HASH_GROUP_BY, "it computes a DISTINCT or STDDEV aggregate, which Meld is not given"]
+    in_meld: [FILTER, FILTER, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, PROJECTION]
+    with_sirius: []
   Q17:
     in_meld: [FILTER, HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION, PROJECTION, UNGROUPED_AGGREGATE]
     with_sirius:

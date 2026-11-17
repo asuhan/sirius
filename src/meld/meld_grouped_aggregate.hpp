@@ -34,7 +34,9 @@ class meld_unit;
  * scan below in place of the filters and projections the unit took in.
  *
  * It is a HASH_GROUP_BY to the rest of Sirius, so the partition and merge above it and the
- * pipelines around it are those of the aggregate it stands in for.
+ * pipelines around it are those of the aggregate it stands in for. For a COUNT(DISTINCT) the unit
+ * answers the distinct pairs of a group and a value, which it collects into the set of each
+ * group's values, as the aggregate's own partial holds them.
  */
 class meld_grouped_aggregate final : public op::sirius_physical_grouped_aggregate,
                                      public meld_operator {

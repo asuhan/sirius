@@ -16,13 +16,46 @@
 
 #include "meld/meld_grouped_aggregate.hpp"
 
+#include "data/data_batch_utils.hpp"
 #include "meld/meld_unit.hpp"
 #include "telemetry/data_batch_probe.hpp"
 #include "telemetry/nvtx.hpp"
 
+#include <cudf/aggregation.hpp>
+#include <cudf/groupby.hpp>
+#include <cudf/table/table.hpp>
+
+#include <cuda/memory_resource>
+
+#include <numeric>
 #include <utility>
+#include <vector>
 
 namespace sirius::meld {
+
+namespace {
+
+/// The group columns of @p pairs, the first @p num_keys, and the set of each group's non-NULL
+/// values of the column after them, as the partial COLLECT_SET of a COUNT(DISTINCT) holds them.
+std::unique_ptr<cudf::table> collect_sets(cudf::table_view const& pairs,
+                                          std::size_t num_keys,
+                                          ::cuda::stream_ref stream,
+                                          ::cuda::mr::device_resource_ref mr)
+{
+  std::vector<cudf::size_type> keys(num_keys);
+  std::iota(keys.begin(), keys.end(), 0);
+  cudf::groupby::groupby grouped(pairs.select(keys), cudf::null_policy::INCLUDE);
+  std::vector<cudf::groupby::aggregation_request> requests(1);
+  requests[0].values = pairs.column(static_cast<cudf::size_type>(num_keys));
+  requests[0].aggregations.push_back(
+    cudf::make_collect_set_aggregation<cudf::groupby_aggregation>(cudf::null_policy::EXCLUDE));
+  auto [groups, results] = grouped.aggregate(requests, stream, mr);
+  auto columns           = groups->release();
+  columns.push_back(std::move(results[0].results[0]));
+  return std::make_unique<cudf::table>(std::move(columns));
+}
+
+}  // namespace
 
 // The aggregate's layout is derived from its expressions in its constructor, which are not kept,
 // so the base is built of none and given the layout the aggregate derived.
@@ -66,7 +99,20 @@ std::unique_ptr<op::operator_data> meld_grouped_aggregate::execute(
   const op::operator_data& input_data, ::cuda::stream_ref stream)
 {
   nvtx_scoped_range nvtx_range{"meld_grouped_aggregate::execute"};
-  return _unit->execute(input_data, stream, batch_telemetry());
+  auto answer = _unit->execute(input_data, stream, batch_telemetry());
+  if (!has_count_distinct) { return answer; }
+  auto const& pairs = dynamic_cast<op::pipelineable_operator_data const&>(*answer);
+  std::vector<std::shared_ptr<cucascade::data_batch>> sets;
+  for (auto const& batch : pairs.get_read_only_batches()) {
+    auto* space = batch.get_memory_space();
+    sets.push_back(make_data_batch(
+      collect_sets(
+        get_cudf_table_view(batch), group_idx.size(), stream, space->get_default_allocator()),
+      *space,
+      stream,
+      batch_telemetry()));
+  }
+  return std::make_unique<op::pipelineable_operator_data>(std::move(sets));
 }
 
 }  // namespace sirius::meld

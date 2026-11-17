@@ -85,10 +85,47 @@ std::optional<partial_aggregate> partial_of(
   return partial_aggregate{{{}, std::move(*partials)}, aggregate.get_local_output_types()};
 }
 
+/// What @p aggregate, counting the distinct values of a column in each group, computes per batch:
+/// the distinct pairs of a group and a value, which meld_grouped_aggregate collects into the set
+/// of each group's values.
+std::optional<partial_aggregate> distinct_pairs_of(
+  op::sirius_physical_grouped_aggregate const& aggregate, std::string& why)
+{
+  if (aggregate.has_grouping_sets()) {
+    why = "it computes grouping sets";
+    return std::nullopt;
+  }
+  auto const& struct_columns = aggregate.cudf_aggregate_struct_col_indices;
+  if (aggregate.cudf_aggregates.size() != 1 ||
+      aggregate.cudf_aggregates.front() != cudf::aggregation::Kind::COLLECT_SET ||
+      (!struct_columns.empty() && !struct_columns.front().empty())) {
+    why =
+      "Meld does not support counting distinct values beside other aggregates or of several "
+      "columns";
+    return std::nullopt;
+  }
+  auto const num_keys = aggregate.group_idx.size();
+  if (aggregate.types.size() != num_keys + 1 ||
+      aggregate.types.back().id() != sirius::type_id::LIST) {
+    why = "it answers its counts itself, rather than the sets of values a merge counts";
+    return std::nullopt;
+  }
+  partial_aggregate partial;
+  for (std::size_t i = 0; i < num_keys; ++i) {
+    partial.aggregation.keys.push_back(static_cast<std::uint32_t>(aggregate.group_idx[i]));
+    partial.types.push_back(aggregate.types[i]);
+  }
+  auto const counted = aggregate.cudf_aggregate_idx.front();
+  partial.aggregation.keys.push_back(static_cast<std::uint32_t>(counted));
+  partial.types.push_back(aggregate.children.front()->types[counted]);
+  return partial;
+}
+
 std::optional<partial_aggregate> partial_of(op::sirius_physical_grouped_aggregate const& aggregate,
                                             std::string& why)
 {
   using kind = meld_chain::partial::kind;
+  if (aggregate.has_count_distinct) { return distinct_pairs_of(aggregate, why); }
   if (aggregate.has_grouping_sets()) {
     why = "it computes grouping sets";
     return std::nullopt;

@@ -787,12 +787,46 @@ TEST_CASE_METHOD(MeldUnitsFixture,
   compare_without_meld("SELECT l_quantity, count(*) FROM lineitem GROUP BY l_quantity");
 }
 
+// Q16's COUNT(DISTINCT), over groups split into several partitions, each of several batches, that
+// share values.
 TEST_CASE_METHOD(MeldUnitsFixture,
-                 "Meld does not support a COUNT(DISTINCT)",
+                 "Meld answers the distinct pairs a COUNT(DISTINCT) counts",
+                 "[meld_units][integration]")
+{
+  sirius::test::scoped_setting small_partitions(*con, "hash_partition_bytes", 256 * 1024);
+  sirius::test::scoped_setting small_batches(*con, "scan_task_batch_size", 256 * 1024);
+  auto const counted_in_meld = [] {
+    auto const placements = sirius::meld::latest_placements();
+    return std::count_if(placements.begin(), placements.end(), [](auto const& placed) {
+      return placed.type == sirius::op::SiriusPhysicalOperatorType::HASH_GROUP_BY &&
+             placed.in_meld();
+    });
+  };
+  // Every value of the group k = 0 is NULL, and it counts none. Each pair of k and v is in about
+  // ten rows, apart; each pair of l_linenumber and l_orderkey in one, some 2MB of them.
+  run_ok(
+    "CREATE TABLE sparse AS SELECT (i % 7)::INTEGER AS k, "
+    "CASE WHEN i % 7 = 0 OR i % 11 = 0 THEN NULL ELSE i % 3001 END::BIGINT AS v "
+    "FROM range(200000) t(i);");
+  for (std::string const query :
+       {"SELECT l_linenumber, count(DISTINCT l_suppkey) FROM lineitem GROUP BY l_linenumber",
+        "SELECT l_returnflag, l_linenumber, count(DISTINCT l_suppkey) FROM lineitem "
+        "WHERE l_quantity < 40 GROUP BY l_returnflag, l_linenumber",
+        "SELECT k, count(DISTINCT v) FROM sparse GROUP BY k",
+        "SELECT l_linenumber, count(DISTINCT l_orderkey) FROM lineitem GROUP BY l_linenumber"}) {
+    CAPTURE(query);
+    compare_in_meld(query);
+    CHECK(counted_in_meld() == 1);
+  }
+}
+
+TEST_CASE_METHOD(MeldUnitsFixture,
+                 "Meld does not support a COUNT(DISTINCT) beside other aggregates",
                  "[meld_units][integration]")
 {
   compare_without_meld(
-    "SELECT l_linenumber, count(DISTINCT l_suppkey) FROM lineitem GROUP BY l_linenumber");
+    "SELECT l_linenumber, count(DISTINCT l_suppkey), count(*) FROM lineitem GROUP BY "
+    "l_linenumber");
 }
 
 TEST_CASE_METHOD(MeldUnitsFixture,
