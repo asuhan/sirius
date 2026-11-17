@@ -69,6 +69,18 @@ class MeldUnitsFixture : public sirius::test::GpuExecutionFixture {
     CHECK(sirius::meld::meld_unit::batches_run() > before);
   }
 
+  /// Runs @p query, a grouped aggregate over a join, as compare_in_meld does, and checks it ran in
+  /// as many Meld batches as @p rows, the join's rows in order: the join's unit computed it.
+  void compare_in_join_unit(std::string const& query, std::string const& rows)
+  {
+    auto const before_rows = sirius::meld::meld_unit::batches_run();
+    compare_gpu_vs_cpu_ordered(rows);
+    auto const rows_batches = sirius::meld::meld_unit::batches_run() - before_rows;
+    auto const before       = sirius::meld::meld_unit::batches_run();
+    compare_in_meld(query);
+    CHECK(sirius::meld::meld_unit::batches_run() - before == rows_batches);
+  }
+
   /// Runs @p query as compare_in_meld does, and checks Meld read columns of it still encoded.
   void compare_in_meld_encoded(std::string const& query)
   {
@@ -475,11 +487,26 @@ TEST_CASE_METHOD(MeldUnitsFixture,
       "WHERE l_discount > 0.03 ORDER BY l_orderkey, l_quantity, twice");
     CHECK(joins_in_meld() == 1);
   }
-  SECTION("into an aggregate")
+  SECTION("into an aggregate, in the join's unit")
   {
-    compare_in_meld(
+    compare_in_join_unit(
       "SELECT l_linenumber, count(*), sum(l_extendedprice) FROM lineitem "
-      "JOIN orders ON l_orderkey = o_orderkey GROUP BY l_linenumber");
+      "JOIN orders ON l_orderkey = o_orderkey GROUP BY l_linenumber",
+      "SELECT l_linenumber, l_extendedprice FROM lineitem "
+      "JOIN orders ON l_orderkey = o_orderkey ORDER BY l_linenumber, l_extendedprice");
+    CHECK(joins_in_meld() == 1);
+  }
+  SECTION("into an aggregate, against build keys that repeat")
+  {
+    run_ok(
+      "CREATE TABLE bands AS SELECT (i % 8)::INTEGER AS b_line, i::INTEGER AS b_weight "
+      "FROM range(24) t(i);");
+    run_ok("CHECKPOINT;");
+    compare_in_join_unit(
+      "SELECT b_line, count(*), sum(b_weight), sum(l_extendedprice) FROM lineitem "
+      "JOIN bands ON l_linenumber = b_line GROUP BY b_line",
+      "SELECT b_line, b_weight, l_extendedprice FROM lineitem "
+      "JOIN bands ON l_linenumber = b_line ORDER BY ALL");
     CHECK(joins_in_meld() == 1);
   }
   SECTION("with the table built once for the probe batches")
@@ -497,7 +524,7 @@ TEST_CASE_METHOD(MeldUnitsFixture,
     INFO("tables built " << built << ", batches run "
                          << sirius::meld::meld_unit::batches_run() - batches);
     CHECK(built > 0);
-    CHECK(sirius::meld::meld_unit::batches_run() - batches > 2 * built);
+    CHECK(sirius::meld::meld_unit::batches_run() - batches > built);
   }
 }
 
@@ -526,6 +553,25 @@ TEST_CASE_METHOD(MeldUnitsFixture,
       "SELECT l_orderkey, l_quantity, o_limit FROM lineitem "
       "LEFT JOIN orders ON l_orderkey = o_orderkey AND l_quantity < o_limit "
       "ORDER BY l_orderkey, l_quantity");
+    CHECK(kinds_in_meld() == std::vector<std::string>{"in Meld"});
+  }
+  SECTION("a left join into an aggregate")
+  {
+    compare_in_join_unit(
+      "SELECT l_linenumber, count(*), count(o_limit), sum(o_limit) FROM lineitem "
+      "LEFT JOIN orders ON l_orderkey = o_orderkey AND l_quantity < o_limit "
+      "GROUP BY l_linenumber",
+      "SELECT l_linenumber, o_limit FROM lineitem "
+      "LEFT JOIN orders ON l_orderkey = o_orderkey AND l_quantity < o_limit ORDER BY ALL");
+    CHECK(kinds_in_meld() == std::vector<std::string>{"in Meld"});
+  }
+  SECTION("a right join into an aggregate, whose task answers the orders it builds on")
+  {
+    compare_in_join_unit(
+      "SELECT o_orderkey, count(*), count(l_quantity) FROM lineitem "
+      "RIGHT JOIN orders ON l_orderkey = o_orderkey AND l_quantity < o_limit GROUP BY o_orderkey",
+      "SELECT o_orderkey, l_quantity FROM lineitem "
+      "RIGHT JOIN orders ON l_orderkey = o_orderkey AND l_quantity < o_limit ORDER BY ALL");
     CHECK(kinds_in_meld() == std::vector<std::string>{"in Meld"});
   }
   SECTION("a right join, which keeps the orders it builds on")

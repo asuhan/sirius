@@ -38,6 +38,7 @@
 #include "op/sirius_physical_projection.hpp"
 #include "op/sirius_physical_result_collector.hpp"
 #include "op/sirius_physical_ungrouped_aggregate.hpp"
+#include "sirius/exception.hpp"
 
 #include <algorithm>
 #include <memory>
@@ -379,6 +380,8 @@ struct pass_state {
   std::vector<placement> absorbed;
   std::unordered_map<op::sirius_physical_operator const*, std::string> refused;
   std::unordered_set<op::sirius_physical_operator const*> passing_on;
+  /// The aggregates whose partials the joins below them answer, until they leave the plan.
+  std::unordered_set<op::sirius_physical_operator const*> fused;
 };
 
 bool is_filter_or_projection(op::sirius_physical_operator const& op)
@@ -630,6 +633,20 @@ void place_root_rows(op::sirius_physical_operator& root, pass_state& state)
   state.passing_on.insert(&projection);
 }
 
+/// What @p consumer, the operator reading a join, computes per batch where it is a grouped
+/// aggregate that Meld can compute in the join's unit.
+std::optional<partial_aggregate> fusible_partial_of(op::sirius_physical_operator const& consumer)
+{
+  if (consumer.type != SiriusPhysicalOperatorType::HASH_GROUP_BY) { return std::nullopt; }
+  auto const& aggregate = static_cast<op::sirius_physical_grouped_aggregate const&>(consumer);
+  if (aggregate.has_count_distinct || aggregate.has_physical_overrides() ||
+      !aggregate.deferred_output().empty()) {
+    return std::nullopt;
+  }
+  std::string why;
+  return partial_of(aggregate, why);
+}
+
 /// Why a nested loop or count join the planner made without meld_units stays with Sirius.
 constexpr char const* planned_without_meld_units = "it was planned without meld_units";
 
@@ -643,19 +660,35 @@ void give_unit(meld_nested_loop_join& join, std::unique_ptr<meld_unit> unit)
   join.set_unit(std::move(unit));
 }
 
+/// What a join's unit answers: the rows of its steps, or the partials of the aggregate above them.
+enum class join_placement { refused, rows, partials };
+
 /// Hands @p join and @p steps, the filters and projections above it, bottom up, to Meld, where Meld
-/// takes them, to answer the rows the last of them keeps. @p slot holds the last of them, and then
-/// holds the join. Says whether Meld took them.
+/// takes them, to answer the rows the last of them keeps, or, where Meld takes them with them,
+/// @p partials, those of the grouped aggregate reading them, in @p alternate_types where it says.
+/// @p slot holds the last of them, and then holds the join.
 template <typename Join>
-bool place_join(Join& join,
-                std::vector<op::sirius_physical_operator*> const& steps,
-                duckdb::unique_ptr<op::sirius_physical_operator>& slot,
-                pass_state& state)
+join_placement place_join(Join& join,
+                          std::vector<op::sirius_physical_operator*> const& steps,
+                          duckdb::unique_ptr<op::sirius_physical_operator>& slot,
+                          std::optional<partial_aggregate> partials,
+                          std::vector<std::optional<cudf::data_type>> const& alternate_types,
+                          pass_state& state)
 {
   auto const what = op::SiriusPhysicalOperatorToString(join.type);
   std::string why;
+  auto pairing = join_of(join, why);
   std::unique_ptr<meld_unit> unit;
-  if (auto pairing = join_of(join, why)) {
+  if (pairing && partials) {
+    std::string apart;
+    unit = unit_for(
+      partials->aggregation, partials->types, steps, join, apart, pairing, alternate_types);
+    if (!unit) {
+      SIRIUS_LOG_DEBUG("[meld] the aggregate above a {} runs apart from it: {}", what, apart);
+    }
+  }
+  auto const placed = unit ? join_placement::partials : join_placement::rows;
+  if (!unit && pairing) {
     unit = unit_for(std::nullopt,
                     steps.empty() ? join.types : steps.back()->types,
                     steps,
@@ -666,19 +699,27 @@ bool place_join(Join& join,
   if (!unit) {
     SIRIUS_LOG_DEBUG("[meld] a {} stays with Sirius: {}", what, why);
     state.refused[&join] = why;
-    return false;
+    return join_placement::refused;
   }
-  SIRIUS_LOG_INFO("[meld] a {} and the {} operator(s) above it run in Meld", what, steps.size());
+  SIRIUS_LOG_INFO("[meld] a {} and the {} operator(s) above it run in Meld{}",
+                  what,
+                  steps.size(),
+                  placed == join_placement::partials ? ", with the aggregate above them" : "");
   give_unit(join, std::move(unit));
-  if (!steps.empty()) {
-    for (auto const* step : steps) {
-      state.absorbed.push_back({step->type, {}});
-    }
+  for (auto const* step : steps) {
+    state.absorbed.push_back({step->type, {}});
+  }
+  if (placed == join_placement::partials) {
+    join.types = partials->types;
+    join.set_alternate_physical_types(alternate_types);
+  } else if (!steps.empty()) {
     join.types = steps.back()->types;
+  }
+  if (!steps.empty()) {
     auto taken = std::move(steps.front()->children.front());
     slot       = std::move(taken);
   }
-  return true;
+  return placed;
 }
 
 /// Hands @p join to Meld, where Meld takes it, to answer each task with the pairs of its left join
@@ -738,16 +779,28 @@ void place_input(op::sirius_physical_operator const& consumer,
   if (!is_filter_or_projection(consumer)) {
     if (auto joined = join_below(*slot)) {
       auto& source = *joined->source;
-      bool placed  = false;
+      // Not through a CTE, which passes on the join's rows to others than the aggregate.
+      auto const* under =
+        joined->steps.empty() ? slot.get() : joined->steps.front()->children.front().get();
+      auto partials              = under == &source ? fusible_partial_of(consumer) : std::nullopt;
+      auto const alternate_types = partials ? consumer.get_alternate_physical_types()
+                                            : std::vector<std::optional<cudf::data_type>>{};
+      auto placed                = join_placement::refused;
       if (is_hash_join(source)) {
-        placed = place_join(
-          static_cast<op::sirius_physical_hash_join&>(source), joined->steps, slot, state);
+        placed = place_join(static_cast<op::sirius_physical_hash_join&>(source),
+                            joined->steps,
+                            slot,
+                            std::move(partials),
+                            alternate_types,
+                            state);
       } else if (auto* nested = dynamic_cast<meld_nested_loop_join*>(&source)) {
-        placed = place_join(*nested, joined->steps, slot, state);
+        placed =
+          place_join(*nested, joined->steps, slot, std::move(partials), alternate_types, state);
       } else {
         state.refused[&source] = planned_without_meld_units;
       }
-      if (placed) {
+      if (placed == join_placement::partials) { state.fused.insert(&consumer); }
+      if (placed != join_placement::refused) {
         for (auto* at = slot.get(); at != &source; at = passes_on(*at)) {
           at->types = source.types;
         }
@@ -775,7 +828,12 @@ void place(op::sirius_physical_operator& op, pass_state& state)
   // What a CTE passes on is placed with the operators above it.
   for (auto& child : op.children) {
     place(*child.get(), state);
-    if (child->children.size() == 1) {
+    // An aggregate whose partials the join below it answers is taken out of the plan.
+    if (state.fused.erase(child.get())) {
+      state.absorbed.push_back({child->type, {}});
+      auto join = std::move(child->children.front());
+      child     = std::move(join);
+    } else if (child->children.size() == 1) {
       if (child->type == SiriusPhysicalOperatorType::UNGROUPED_AGGREGATE) {
         place_aggregate<meld_ungrouped_aggregate, op::sirius_physical_ungrouped_aggregate>(
           child, "an ungrouped aggregate", state);
@@ -877,6 +935,9 @@ std::vector<placement> place_meld_units(op::sirius_physical_operator& plan)
 {
   pass_state state;
   place(plan, state);
+  if (!state.fused.empty()) {
+    throw internal_exception("an aggregate the join below it answers for is still in the plan");
+  }
   auto placements = std::move(state.absorbed);
   survey(plan, state, placements);
   std::lock_guard lock(latest_mutex);
