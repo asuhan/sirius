@@ -46,13 +46,11 @@ queries:
     in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, PROJECTION, PROJECTION]
     with_sirius: []
   Q11:
-    in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, NESTED_LOOP_JOIN, PROJECTION, PROJECTION, PROJECTION, PROJECTION, UNGROUPED_AGGREGATE]
-    with_sirius:
-      - [PROJECTION, "Meld cannot run the plan: no lowering for a cast from '!meld.nullable<!meld.decimal<38, 2>>' to '!meld.nullable<!meld.decimal<38, 12>>'"]
+    in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, NESTED_LOOP_JOIN, PROJECTION, PROJECTION, PROJECTION, PROJECTION, PROJECTION, UNGROUPED_AGGREGATE]
+    with_sirius: []
   Q11_parquet:
-    in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, NESTED_LOOP_JOIN, PROJECTION, PROJECTION, PROJECTION, PROJECTION, UNGROUPED_AGGREGATE]
-    with_sirius:
-      - [PROJECTION, "Meld cannot run the plan: no lowering for a cast from '!meld.nullable<!meld.decimal<38, 2>>' to '!meld.nullable<!meld.decimal<38, 12>>'"]
+    in_meld: [HASH_GROUP_BY, HASH_JOIN, HASH_JOIN, HASH_JOIN, HASH_JOIN, NESTED_LOOP_JOIN, PROJECTION, PROJECTION, PROJECTION, PROJECTION, PROJECTION, UNGROUPED_AGGREGATE]
+    with_sirius: []
   Q12:
     in_meld: [FILTER, HASH_GROUP_BY, HASH_JOIN, PROJECTION]
     with_sirius: []
