@@ -722,6 +722,40 @@ TEST_CASE("write_meld_plan writes a grouped sum of integers that adds up in 64 b
                     {1, 4000000000}, {2, 5}});
 }
 
+TEST_CASE("write_meld_plan writes a grouping of no measures that Meld runs", "[meld_plan_writer]")
+{
+  // The distinct pairs of k and x, over (x, k), that a COUNT(DISTINCT x) GROUP BY k counts.
+  sirius::meld::meld_chain chain;
+  chain.input_types = {logical_type::make(type_id::BIGINT), logical_type::make(type_id::BIGINT)};
+  chain.aggregate   = {{1, 0}, {}};
+  std::string why;
+  auto plan = sirius::meld::write_meld_plan(chain, why);
+  INFO(why);
+  REQUIRE(plan);
+  auto unit = sirius::meld::meld_unit::check(plan->text, plan->column_names, why);
+  INFO(plan->text);
+  INFO(why);
+  REQUIRE(unit);
+  auto const i64_type = cudf::data_type{cudf::type_id::INT64};
+  CHECK(unit->answer_types() == std::vector<cudf::data_type>{i64_type, i64_type});
+
+  auto x = longs({10, 10, std::nullopt, 20, 30, std::nullopt});
+  auto k = longs({1, 1, 1, 2, 1, 1});
+  cudf::table_view batch({x->view(), k->view()});
+  auto answer =
+    unit->run(batch, cudf::get_default_stream(), cudf::get_current_device_resource_ref());
+
+  auto keys   = host_values<std::int64_t>(answer->view().column(0));
+  auto values = host_values<std::int64_t>(answer->view().column(1));
+  std::set<std::pair<std::optional<std::int64_t>, std::optional<std::int64_t>>> pairs;
+  for (std::size_t row = 0; row < keys.size(); ++row) {
+    pairs.insert({keys[row], values[row]});
+  }
+  CHECK(keys.size() == 4);
+  CHECK(pairs == std::set<std::pair<std::optional<std::int64_t>, std::optional<std::int64_t>>>{
+                   {1, 10}, {1, 30}, {1, std::nullopt}, {2, 20}});
+}
+
 TEST_CASE("write_meld_plan does not hand Meld a floating point key", "[meld_plan_writer]")
 {
   sirius::meld::meld_chain chain;

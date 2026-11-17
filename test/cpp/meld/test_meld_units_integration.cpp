@@ -681,10 +681,10 @@ TEST_CASE_METHOD(MeldUnitsFixture,
     compare_in_meld(
       "SELECT o_part, count(*) FROM orders WHERE EXISTS (SELECT 1 FROM lineitem "
       "WHERE l_orderkey = o_orderkey AND l_quantity > o_limit) GROUP BY o_part");
-    // The domain CTE's DISTINCT, and the null-safe join on its DOUBLE key, stay with Sirius.
+    // The domain CTE's DISTINCT of a DOUBLE key, and the null-safe join on it, stay with Sirius.
     CHECK(with_sirius() ==
           std::vector<std::string>{"Meld does not support IS [NOT] DISTINCT FROM of floating point",
-                                   "Meld does not support an aggregate of no measures",
+                                   "Meld does not support a floating point key",
                                    "the aggregate above it stays with Sirius",
                                    "the aggregate above it stays with Sirius"});
   }

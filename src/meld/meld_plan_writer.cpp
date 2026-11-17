@@ -142,8 +142,8 @@ class plan_builder {
 
   meld_plan build(meld_chain const& chain)
   {
-    if (chain.aggregate && chain.aggregate->partials.empty()) {
-      refuse("Meld does not support an aggregate of no measures");
+    if (chain.aggregate && chain.aggregate->keys.empty() && chain.aggregate->partials.empty()) {
+      refuse("Meld does not support an aggregate of no keys and no measures");
     }
     meld_plan result;
     mlir::OwningOpRef<mlir::meld::PlanOp> plan = mlir::meld::PlanOp::create(
