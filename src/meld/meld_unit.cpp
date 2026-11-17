@@ -18,6 +18,7 @@
 
 #include "compression/compressed_representation.hpp"
 #include "compression/device_compressed_blob.hpp"
+#include "cudf/bitmask_buffer.hpp"
 #include "data/data_batch_utils.hpp"
 #include "helper/numeric_narrowing.hpp"
 #include "log/logging.hpp"
@@ -290,8 +291,7 @@ std::size_t column_of(arrow::Field const& field, std::vector<std::string> const&
 cudf::data_type read_type(arrow::Field const& field)
 {
   auto type = cudf_type_of(*field.type());
-  // Meld reads a boolean a bit a row, as Arrow holds one, where cuDF holds a byte.
-  if (!type || type->id() == cudf::type_id::BOOL8) {
+  if (!type) {
     throw internal_exception("Meld reads '{}' as {}, which Sirius has no column of",
                              field.name(),
                              field.type()->ToString());
@@ -301,10 +301,13 @@ cudf::data_type read_type(arrow::Field const& field)
 
 /// @p column as Meld reads it, where cuDF holds it, uncopied. A strings column is its offsets,
 /// 32-bit or 64-bit, read as the values, and its chars, read as the one channel the offsets reach
-/// into.
+/// into. A boolean column is the exception: Meld reads a boolean a bit a row, as Arrow holds one,
+/// where cuDF holds a byte, so its values, and its null mask from its first row, are copied into
+/// bits allocated from @p mr that the column holds on to.
 mlir::meld::BoundColumn plain_column(std::shared_ptr<arrow::Field> const& field,
                                      cudf::column_view const& column,
-                                     ::cuda::stream_ref stream)
+                                     ::cuda::stream_ref stream,
+                                     ::cuda::mr::device_resource_ref const& mr)
 {
   if (read_type(*field) != column.type()) {
     throw internal_exception(
@@ -313,6 +316,23 @@ mlir::meld::BoundColumn plain_column(std::shared_ptr<arrow::Field> const& field,
   mlir::meld::ColumnChunk chunk;
   chunk.rows   = column.size();
   chunk.offset = column.offset();
+  if (column.type().id() == cudf::type_id::BOOL8) {
+    auto const bytes =
+      static_cast<std::int64_t>(cudf::bitmask_allocation_size_bytes(column.size()));
+    auto bits        = cudf::bools_to_mask(column, stream, mr).first;
+    auto const* data = bits->data();
+    chunk.offset     = 0;
+    chunk.values     = mlir::meld::DataBuffer::device(data, bytes, std::move(bits));
+    chunk.nullCount  = column.null_count();
+    if (chunk.nullCount > 0) {
+      auto valid = std::make_shared<bitmask_buffer const>(cudf::copy_bitmask(column, stream, mr));
+      chunk.validity = mlir::meld::DataBuffer::device(valid->data(), bytes, valid);
+    }
+    mlir::meld::BoundColumn bound_column;
+    bound_column.field = field;
+    bound_column.chunks.push_back(std::move(chunk));
+    return bound_column;
+  }
   if (column.type().id() == cudf::type_id::STRING && column.is_empty()) {
     // cuDF's empty strings column may have no offsets at all, and no row reads them.
     chunk.channels.push_back({});
@@ -343,19 +363,37 @@ mlir::meld::BoundColumn plain_column(std::shared_ptr<arrow::Field> const& field,
   return bound_column;
 }
 
-/// The batch's columns as Meld reads them: each one as plain_column() reads it.
+/// The batches' columns as Meld reads them, as one table whose chunks they are, in order: each one
+/// as plain_column() reads it.
+mlir::meld::BoundTable bind_batches(std::span<cudf::table_view const> batches,
+                                    mlir::meld::TableInput const& table,
+                                    std::vector<std::string> const& column_names,
+                                    ::cuda::stream_ref stream,
+                                    ::cuda::mr::device_resource_ref const& mr)
+{
+  mlir::meld::BoundTable bound;
+  for (auto const& batch : batches) {
+    bound.rows += batch.num_rows();
+  }
+  for (auto const& field : table.schema->fields()) {
+    mlir::meld::BoundColumn column;
+    column.field = field;
+    for (auto const& batch : batches) {
+      auto part = plain_column(field, batch.column(column_of(*field, column_names)), stream, mr);
+      column.chunks.push_back(std::move(part.chunks.front()));
+    }
+    bound.columns.push_back(std::move(column));
+  }
+  return bound;
+}
+
 mlir::meld::BoundTable bind_batch(cudf::table_view const& batch,
                                   mlir::meld::TableInput const& table,
                                   std::vector<std::string> const& column_names,
-                                  ::cuda::stream_ref stream)
+                                  ::cuda::stream_ref stream,
+                                  ::cuda::mr::device_resource_ref const& mr)
 {
-  mlir::meld::BoundTable bound;
-  bound.rows = batch.num_rows();
-  for (auto const& field : table.schema->fields()) {
-    bound.columns.push_back(
-      plain_column(field, batch.column(column_of(*field, column_names)), stream));
-  }
-  return bound;
+  return bind_batches(std::span(&batch, 1), table, column_names, stream, mr);
 }
 
 /// A column of @p batch as Simpatico stored it, encoded as Meld reads it, or null where Meld does
@@ -450,7 +488,7 @@ mlir::meld::BoundTable bind_compressed_batch(session& session,
       }
       plain = cast_through_rep(plain->view(), type, stream, mr);
     }
-    bound.columns.push_back(plain_column(field, plain->view(), stream));
+    bound.columns.push_back(plain_column(field, plain->view(), stream, mr));
     decoded.push_back(std::move(plain));
   }
   return bound;
@@ -861,7 +899,7 @@ std::unique_ptr<cudf::table> meld_unit::run(cudf::table_view const& batch,
   auto& parsed = lease.plan();
   return run_bound(lease.run_session(),
                    parsed,
-                   bind_batch(batch, parsed.table, _column_names, stream),
+                   bind_batch(batch, parsed.table, _column_names, stream, mr),
                    std::nullopt,
                    stream,
                    mr);
@@ -879,12 +917,32 @@ std::unique_ptr<cudf::table> meld_unit::run(cudf::table_view const& batch,
   if (!parsed.build) { throw internal_exception("a unit that does not join is run over a build"); }
   return run_bound(lease.run_session(),
                    parsed,
-                   bind_batch(batch, parsed.table, _column_names, stream),
-                   bind_batch(build, *parsed.build, _build_column_names, stream),
+                   bind_batch(batch, parsed.table, _column_names, stream, mr),
+                   bind_batch(build, *parsed.build, _build_column_names, stream, mr),
                    stream,
                    mr,
                    nullptr,
                    whole);
+}
+
+std::unique_ptr<cudf::table> meld_unit::run_all(std::span<cudf::table_view const> batches,
+                                                cudf::table_view const& build,
+                                                ::cuda::stream_ref stream,
+                                                ::cuda::mr::device_resource_ref const& mr) const
+{
+  if (batches.empty()) {
+    throw internal_exception("a unit is run over no batches, rather than an empty one");
+  }
+  session session;
+  auto parsed = parse(session, _plan);
+  if (!parsed) { throw internal_exception(session.why("Meld cannot read a plan it checked")); }
+  if (!parsed->build) { throw internal_exception("a unit that does not join is run over a build"); }
+  return run_bound(session,
+                   *parsed,
+                   bind_batches(batches, parsed->table, _column_names, stream, mr),
+                   bind_batch(build, *parsed->build, _build_column_names, stream, mr),
+                   stream,
+                   mr);
 }
 
 std::shared_ptr<meld_join_table const> meld_unit::build(cudf::table_view const& build,
@@ -902,9 +960,10 @@ std::shared_ptr<meld_join_table const> meld_unit::build(cudf::table_view const& 
   auto& allocator = *memory;
   table->memory   = std::move(memory);
   llvm::StringMap<mlir::meld::BoundTable> tables;
-  tables[parsed.build->tableName] = bind_batch(build, *parsed.build, _build_column_names, stream);
-  auto options                    = gpu_options(rmm::get_current_cuda_device().value(), allocator);
-  options.planKey                 = parsed.text;
+  tables[parsed.build->tableName] =
+    bind_batch(build, *parsed.build, _build_column_names, stream, mr);
+  auto options    = gpu_options(rmm::get_current_cuda_device().value(), allocator);
+  options.planKey = parsed.text;
   if (whole) { tell_whole_build_side(options, *parsed.build, *whole); }
   stream.sync();
   auto built = mlir::meld::buildJoinTables(
@@ -930,8 +989,8 @@ std::unique_ptr<cudf::table> meld_unit::run(cudf::table_view const& batch,
   if (!parsed.build) { throw internal_exception("a unit that does not join is run over a build"); }
   return run_bound(lease.run_session(),
                    parsed,
-                   bind_batch(batch, parsed.table, _column_names, stream),
-                   bind_batch(build, *parsed.build, _build_column_names, stream),
+                   bind_batch(batch, parsed.table, _column_names, stream, mr),
+                   bind_batch(build, *parsed.build, _build_column_names, stream, mr),
                    stream,
                    mr,
                    &table);

@@ -1,7 +1,8 @@
 if(SIRIUS_ENABLE_MELD_UNITS)
   target_sources(
     sirius_objects
-    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/meld_filter.cpp
+    PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/meld_dense_count_join.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/meld_filter.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/meld_grouped_aggregate.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/meld_nested_loop_join.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/meld_plan_writer.cpp

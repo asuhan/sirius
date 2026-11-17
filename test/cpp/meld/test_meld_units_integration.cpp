@@ -712,6 +712,53 @@ TEST_CASE_METHOD(MeldUnitsFixture,
         }) == 1);
 }
 
+// Q13's count join, over sides split by key into several partitions, each of several batches.
+TEST_CASE_METHOD(MeldUnitsFixture,
+                 "Meld runs a count join over sides split by key",
+                 "[meld_units][integration]")
+{
+  // Preserved keys repeat, and 1 in 101 is NULL; counted keys are NULL, or match none, now and
+  // then, as is the value counted.
+  run_ok(
+    "CREATE TABLE cust AS SELECT CASE WHEN i % 101 = 0 THEN NULL ELSE (i % 150000)::INTEGER END "
+    "AS c_id FROM range(200000) t(i);");
+  run_ok(
+    "CREATE TABLE ord AS SELECT i::BIGINT AS o_id, "
+    "CASE WHEN i % 89 = 0 THEN NULL ELSE ((i * 7) % 180000)::INTEGER END AS o_cust, "
+    "CASE WHEN i % 3 = 0 THEN NULL ELSE (i % 1000)::INTEGER END AS o_val "
+    "FROM range(600000) t(i);");
+  run_ok("CHECKPOINT;");
+  sirius::test::scoped_setting fused(*con, "enable_dense_count_join", true);
+  sirius::test::scoped_setting small_partitions(*con, "hash_partition_bytes", 256 * 1024);
+  sirius::test::scoped_setting small_batches(*con, "scan_task_batch_size", 256 * 1024);
+  sirius::test::scoped_setting small_concat(*con, "concat_batch_bytes", 64 * 1024);
+
+  // Of the count joins and the aggregates, the reasons any stays with Sirius.
+  auto const with_sirius = [] {
+    std::vector<std::string> reasons;
+    for (auto const& placed : sirius::meld::latest_placements()) {
+      if (placed.type == sirius::op::SiriusPhysicalOperatorType::DENSE_COUNT_JOIN ||
+          placed.type == sirius::op::SiriusPhysicalOperatorType::HASH_GROUP_BY) {
+        reasons.push_back(placed.in_meld() ? "in Meld" : placed.why);
+      }
+    }
+    return reasons;
+  };
+  for (std::string const count : {"count(o_id)", "count(*)", "count(o_val)"}) {
+    CAPTURE(count);
+    compare_in_meld("SELECT c_id, " + count +
+                    " AS c_count FROM cust LEFT JOIN ord ON c_id = o_cust GROUP BY c_id");
+    CHECK(with_sirius() == std::vector<std::string>{"in Meld"});
+  }
+  SECTION("a counted side of no rows")
+  {
+    compare_in_meld(
+      "SELECT c_id, count(o.o_id) AS c_count FROM cust LEFT JOIN "
+      "(SELECT * FROM ord WHERE o_val > 1000000) o ON c_id = o.o_cust GROUP BY c_id");
+    CHECK(with_sirius() == std::vector<std::string>{"in Meld"});
+  }
+}
+
 TEST_CASE_METHOD(MeldUnitsFixture,
                  "Meld answers the rows of a projection over the groups Sirius merged",
                  "[meld_units][integration]")

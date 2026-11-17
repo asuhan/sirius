@@ -20,8 +20,10 @@
 #include "sirius_config.hpp"
 
 #ifdef SIRIUS_WITH_MELD_UNITS
+#include "meld/meld_dense_count_join.hpp"
 #include "meld/meld_nested_loop_join.hpp"
 #else
+#include "op/sirius_physical_dense_count_join.hpp"
 #include "op/sirius_physical_nested_loop_join.hpp"
 #endif
 
@@ -30,8 +32,10 @@
 namespace sirius::planner {
 
 #ifdef SIRIUS_WITH_MELD_UNITS
+using meld_dense_count_join = sirius::meld::meld_dense_count_join;
 using meld_nested_loop_join = sirius::meld::meld_nested_loop_join;
 #else
+using meld_dense_count_join = sirius::op::sirius_physical_dense_count_join;
 using meld_nested_loop_join = sirius::op::sirius_physical_nested_loop_join;
 #endif
 

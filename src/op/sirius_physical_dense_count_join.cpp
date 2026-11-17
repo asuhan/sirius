@@ -515,6 +515,28 @@ std::size_t sirius_physical_dense_count_join::no_history_peak_memory_estimate(
   return std::max({dense_peak, sparse_peak, minmax_peak});
 }
 
+void sirius_physical_dense_count_join::claim_null_group(dense_count_join_input const& input,
+                                                        int64_t preserved_null_keys)
+{
+  // NULL is one SQL group, so only one partition may carry null keys. Hash partitioning sends
+  // every null key to the same partition; if that stopped holding, the output would carry one NULL
+  // group per task carrying them and the row would silently duplicate.
+  //
+  // Keyed by partition rather than by a bare flag because an OOM'd task is rescheduled with this
+  // same input and re-enters execute() from the start: a retry must not read as a second partition.
+  if (preserved_null_keys > 0) {
+    auto const this_partition = input.get_partition_idx();
+    std::lock_guard<std::mutex> guard(lock);
+    if (_null_group_partition.has_value() && *_null_group_partition != this_partition) {
+      throw sirius::internal_exception(
+        "dense_count_join: a second partition received {} NULL preserved keys; null keys must all "
+        "land in one partition or the NULL group is emitted more than once",
+        preserved_null_keys);
+    }
+    _null_group_partition = this_partition;
+  }
+}
+
 std::unique_ptr<operator_data> sirius_physical_dense_count_join::execute(
   operator_data const& input_data, ::cuda::stream_ref stream)
 {
@@ -597,23 +619,7 @@ std::unique_ptr<operator_data> sirius_physical_dense_count_join::execute(
       dense_count_layout::plan(min_max->first, min_max->second, preserved_rows, counted_rows);
   }
 
-  // NULL is one SQL group, so only one partition may carry null keys. Hash partitioning sends
-  // every null key to the same partition; if that stopped holding, the output would carry one NULL
-  // group per task carrying them and the row would silently duplicate.
-  //
-  // Keyed by partition rather than by a bare flag because an OOM'd task is rescheduled with this
-  // same input and re-enters execute() from the start: a retry must not read as a second partition.
-  if (preserved_null_keys > 0) {
-    auto const this_partition = input.get_partition_idx();
-    std::lock_guard<std::mutex> guard(lock);
-    if (_null_group_partition.has_value() && *_null_group_partition != this_partition) {
-      throw sirius::internal_exception(
-        "dense_count_join: a second partition received {} NULL preserved keys; null keys must all "
-        "land in one partition or the NULL group is emitted more than once",
-        preserved_null_keys);
-    }
-    _null_group_partition = this_partition;
-  }
+  claim_null_group(input, preserved_null_keys);
 
   std::unique_ptr<cudf::table> output;
   auto chosen = strategy::NOT_RUN;

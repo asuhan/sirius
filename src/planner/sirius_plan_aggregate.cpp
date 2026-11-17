@@ -48,6 +48,7 @@
 #include "planner/aggregate_binding.hpp"
 #include "planner/decimal_sum_input_bounds.hpp"
 #include "planner/sirius_physical_plan_generator.hpp"
+#include "planner/sirius_plan_join_utils.hpp"
 #include "planner/sirius_plan_projection_utils.hpp"
 #include "sirius/exception.hpp"
 #include "sirius_context.hpp"
@@ -849,7 +850,8 @@ sirius_physical_plan_generator::try_plan_dense_count_join(duckdb::LogicalAggrega
       : std::string("COUNT(*)"),
     counted_cardinality);
 
-  auto fused = duckdb::make_uniq<sirius::op::sirius_physical_dense_count_join>(
+  auto fused = make_join<sirius::op::sirius_physical_dense_count_join, meld_dense_count_join>(
+    meld_units(),
     sirius::from_duckdb_vec(op.types),
     op.estimated_cardinality,
     detection->preserved_key_idx,

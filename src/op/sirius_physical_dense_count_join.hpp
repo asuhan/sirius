@@ -274,6 +274,17 @@ class sirius_physical_dense_count_join : public sirius_physical_partition_consum
     return _last_strategy.load(std::memory_order_relaxed);
   }
 
+ protected:
+  /**
+   * @brief Record that @p input's partition carries the NULL group
+   *
+   * @throw sirius::internal_exception If another partition already carried NULL preserved keys
+   *
+   * @param input The task's input
+   * @param preserved_null_keys NULL keys among its preserved rows; none claims nothing
+   */
+  void claim_null_group(dense_count_join_input const& input, int64_t preserved_null_keys);
+
  private:
   /// Consumer-owned sizing target; batch-only receivers have no sizing configuration.
   uint64_t _hash_partition_bytes = config::DEFAULT_HASH_PARTITION_BYTES;

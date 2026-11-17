@@ -132,6 +132,15 @@ class meld_unit {
     ::cuda::mr::device_resource_ref const& mr,
     std::optional<whole_build_side> whole = std::nullopt) const;
 
+  /// Runs a plan that joins over @p batches, read as one table whose chunks they are, and the build
+  /// batch @p build, so that the answer is over all of them, as run() answers one batch. No rows
+  /// are one empty batch.
+  [[nodiscard]] std::unique_ptr<cudf::table> run_all(
+    std::span<cudf::table_view const> batches,
+    cudf::table_view const& build,
+    ::cuda::stream_ref stream,
+    ::cuda::mr::device_resource_ref const& mr) const;
+
   /**
    * @brief Builds the table a plan that joins pairs @p build's rows by, for each batch run against
    * @p build to read rather than build afresh.

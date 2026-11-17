@@ -57,9 +57,8 @@ queries:
     in_meld: [FILTER, HASH_GROUP_BY, HASH_JOIN, PROJECTION]
     with_sirius: []
   Q13:
-    in_meld: []
+    in_meld: [DENSE_COUNT_JOIN]
     with_sirius:
-      - [DENSE_COUNT_JOIN, "Meld is not offered it"]
       - [HASH_GROUP_BY, "its input is not filters and projections over a table scan"]
       - [PROJECTION, "Meld is not offered it"]
   Q14:

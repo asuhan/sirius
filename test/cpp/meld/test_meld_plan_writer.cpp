@@ -914,6 +914,47 @@ TEST_CASE("write_meld_plan writes rows of BOOLEANs that Meld answers", "[meld_pl
       true, false, std::nullopt, true, false, true, false, false, true, std::nullopt, false, true});
 }
 
+TEST_CASE("meld_unit reads a BOOLEAN column of a batch, which cuDF holds a byte a row",
+          "[meld_plan_writer]")
+{
+  // The sum of x and the count of the rows whose flag is true.
+  auto const boolean = logical_type::make(type_id::BOOLEAN);
+  ast::node filter(ast::reference{0U, boolean});
+  sirius::meld::meld_chain chain;
+  chain.input_types = {boolean, f64};
+  chain.steps.emplace_back(sirius::meld::meld_chain::filter{&filter});
+  chain.aggregate = {{}, {{kind::sum, 1}, {kind::count_star}}};
+  std::string why;
+  auto plan = sirius::meld::write_meld_plan(chain, why);
+  INFO(why);
+  REQUIRE(plan);
+  auto unit = sirius::meld::meld_unit::check(plan->text, plan->column_names, why);
+  INFO(plan->text);
+  INFO(why);
+  REQUIRE(unit);
+
+  std::vector<std::uint8_t> const flags = {1, 1, 1, 1, 0, 1, 1, 0, 1, 0, 1, 1, 1};
+  std::vector<bool> const valid         = {
+    true, true, true, true, true, false, true, true, true, true, false, true, true};
+  auto stream = cudf::get_default_stream();
+  auto flag   = cudf::make_fixed_width_column(cudf::data_type{cudf::type_id::BOOL8},
+                                            static_cast<cudf::size_type>(flags.size()));
+  cudaMemcpy(
+    flag->mutable_view().data<std::uint8_t>(), flags.data(), flags.size(), cudaMemcpyHostToDevice);
+  auto [mask, nulls] = null_mask_of(valid);
+  flag->set_null_mask(std::move(mask), nulls);
+  auto x =
+    doubles({1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0, 1024.0, 2048.0, 4096.0});
+  // Past the first three rows, so that the flags start within a byte of the bits Meld reads, and
+  // past the eight rows a byte holds.
+  auto const batch =
+    cudf::slice(cudf::table_view(std::vector<cudf::column_view>{flag->view(), x->view()}), {3, 13})
+      .front();
+  auto answer = unit->run(batch, stream, cudf::get_current_device_resource_ref());
+  CHECK(scalar_at<double>(answer->view().column(0)) == 8.0 + 64.0 + 256.0 + 2048.0 + 4096.0);
+  CHECK(scalar_at<std::int64_t>(answer->view().column(1)) == 5);
+}
+
 TEST_CASE("write_meld_plan writes an inner join that Meld runs", "[meld_plan_writer]")
 {
   // SELECT x, y, x + y FROM batch JOIN build ON batch.k = build.k AND x < y, over (k, x) and

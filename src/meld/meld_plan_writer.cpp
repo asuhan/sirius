@@ -205,9 +205,6 @@ class plan_builder {
   {
     std::vector<mlir::Type> field_types;
     for (std::size_t i = 0; i < types.size(); ++i) {
-      if (types[i].id() == type_id::BOOLEAN) {
-        refuse("Meld does not support reading a BOOLEAN column of a batch");
-      }
       field_types.push_back(meld_type(types[i], true));
       column_names.push_back(std::format("c{}", i));
     }

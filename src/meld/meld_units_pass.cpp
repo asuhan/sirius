@@ -20,6 +20,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/main/config.hpp"
 #include "log/logging.hpp"
+#include "meld/meld_dense_count_join.hpp"
 #include "meld/meld_filter.hpp"
 #include "meld/meld_grouped_aggregate.hpp"
 #include "meld/meld_nested_loop_join.hpp"
@@ -29,6 +30,7 @@
 #include "meld/meld_ungrouped_aggregate.hpp"
 #include "meld/meld_unit.hpp"
 #include "op/scan/sirius_gpu_scan_operator.hpp"
+#include "op/sirius_physical_dense_count_join.hpp"
 #include "op/sirius_physical_filter.hpp"
 #include "op/sirius_physical_grouped_aggregate.hpp"
 #include "op/sirius_physical_hash_join.hpp"
@@ -220,6 +222,25 @@ std::optional<meld_chain::batch_join> join_of(op::sirius_physical_nested_loop_jo
   }
   for (auto column : join.right_output_col_idxs) {
     pairing.build_columns.push_back(static_cast<std::uint32_t>(column));
+  }
+  return pairing;
+}
+
+/// The left join Meld runs @p join as, of the preserved batches to the counted ones by the key
+/// @p key compares, before it counts the pairs, or nothing, saying why in @p why.
+std::optional<meld_chain::batch_join> join_of(op::sirius_physical_dense_count_join const& join,
+                                              sirius::join_condition const& key,
+                                              std::string& why)
+{
+  if (!sides_plain(join, why)) { return std::nullopt; }
+  meld_chain::batch_join pairing;
+  pairing.kind            = meld_chain::join_kind::left;
+  auto const& build_types = join.children[1]->types;
+  pairing.build_types.assign(build_types.begin(), build_types.end());
+  pairing.conditions.push_back(&key);
+  pairing.probe_columns.push_back(static_cast<std::uint32_t>(join.preserved_key_idx()));
+  if (auto counted = join.counted_value_idx()) {
+    pairing.build_columns.push_back(static_cast<std::uint32_t>(*counted));
   }
   return pairing;
 }
@@ -571,7 +592,7 @@ void place_root_rows(op::sirius_physical_operator& root, pass_state& state)
   state.passing_on.insert(&projection);
 }
 
-/// Why a nested loop join the planner made without meld_units stays with Sirius.
+/// Why a nested loop or count join the planner made without meld_units stays with Sirius.
 constexpr char const* planned_without_meld_units = "it was planned without meld_units";
 
 void give_unit(op::sirius_physical_hash_join& join, std::unique_ptr<meld_unit> unit)
@@ -620,6 +641,36 @@ bool place_join(Join& join,
     slot       = std::move(taken);
   }
   return true;
+}
+
+/// Hands @p join to Meld, where Meld takes it, to answer each task with the pairs of its left join
+/// counted by the preserved key.
+void place_count_join(meld_dense_count_join& join, pass_state& state)
+{
+  auto const reference = [&join](std::size_t side, std::size_t column) {
+    return std::make_unique<ast::node>(
+      ast::reference(static_cast<std::uint32_t>(column), join.children[side]->types[column]));
+  };
+  sirius::join_condition const key{reference(0, join.preserved_key_idx()),
+                                   reference(1, join.counted_key_idx()),
+                                   sirius::comparison_type::equal};
+  std::string why;
+  std::unique_ptr<meld_unit> unit;
+  if (auto pairing = join_of(join, key, why)) {
+    using kind = meld_chain::partial::kind;
+    meld_chain::aggregation count;
+    count.keys.push_back(0);
+    count.partials.push_back(join.counted_value_idx() ? meld_chain::partial{kind::count, 1}
+                                                      : meld_chain::partial{kind::count_star});
+    unit = unit_for(std::move(count), join.types, {}, join, why, std::move(pairing));
+  }
+  if (!unit) {
+    SIRIUS_LOG_DEBUG("[meld] a DENSE_COUNT_JOIN stays with Sirius: {}", why);
+    state.refused[&join] = why;
+    return;
+  }
+  SIRIUS_LOG_INFO("[meld] a DENSE_COUNT_JOIN runs in Meld");
+  join.set_unit(std::move(unit));
 }
 
 bool is_aggregate(SiriusPhysicalOperatorType type)
@@ -697,6 +748,13 @@ void place(op::sirius_physical_operator& op, pass_state& state)
     }
     if (child.get() != passes_on(op)) { place_input(op, child, state); }
   }
+  if (op.type == SiriusPhysicalOperatorType::DENSE_COUNT_JOIN && op.children.size() == 2) {
+    if (auto* join = dynamic_cast<meld_dense_count_join*>(&op)) {
+      place_count_join(*join, state);
+    } else {
+      state.refused[&op] = planned_without_meld_units;
+    }
+  }
 }
 
 bool is_meld_kind(SiriusPhysicalOperatorType type)
@@ -722,6 +780,10 @@ bool runs_in_meld(op::sirius_physical_operator const& op)
   }
   if (op.type == SiriusPhysicalOperatorType::NESTED_LOOP_JOIN) {
     auto const* join = dynamic_cast<meld_nested_loop_join const*>(&op);
+    return join != nullptr && join->has_unit();
+  }
+  if (op.type == SiriusPhysicalOperatorType::DENSE_COUNT_JOIN) {
+    auto const* join = dynamic_cast<meld_dense_count_join const*>(&op);
     return join != nullptr && join->has_unit();
   }
   return dynamic_cast<meld_operator const*>(&op) != nullptr;
