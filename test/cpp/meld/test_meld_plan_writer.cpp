@@ -410,6 +410,40 @@ TEST_CASE("write_meld_plan writes a NOT that Meld runs", "[meld_plan_writer]")
   CHECK(scalar_at<std::int64_t>(answer->view().column(1)) == 2);
 }
 
+TEST_CASE("write_meld_plan writes an IS NULL and an IS NOT NULL that Meld runs",
+          "[meld_plan_writer]")
+{
+  // The sum of x and the count of the rows whose k is NULL, or is not.
+  auto const i64 = logical_type::make(type_id::BIGINT);
+  auto k         = longs({1, std::nullopt, 3, std::nullopt});
+  auto x         = doubles({1.0, 20.0, 3.0, 40.0});
+  cudf::table_view batch({k->view(), x->view()});
+  auto run = [&](ast::unary_op::kind test) {
+    ast::unary_op tested;
+    tested.op    = test;
+    tested.child = ref(0, i64);
+    ast::node filter(std::move(tested));
+    sirius::meld::meld_chain chain;
+    chain.input_types = {i64, f64};
+    chain.steps.emplace_back(sirius::meld::meld_chain::filter{&filter});
+    chain.aggregate = {{}, {{kind::sum, 1}, {kind::count_star}}};
+    std::string why;
+    auto plan = sirius::meld::write_meld_plan(chain, why);
+    INFO(why);
+    REQUIRE(plan);
+    auto unit = sirius::meld::meld_unit::check(plan->text, plan->column_names, why);
+    INFO(plan->text);
+    INFO(why);
+    REQUIRE(unit);
+    auto answer =
+      unit->run(batch, cudf::get_default_stream(), cudf::get_current_device_resource_ref());
+    return std::pair{scalar_at<double>(answer->view().column(0)),
+                     scalar_at<std::int64_t>(answer->view().column(1))};
+  };
+  CHECK(run(ast::unary_op::kind::op_is_null) == std::pair{20.0 + 40.0, std::int64_t{2}});
+  CHECK(run(ast::unary_op::kind::op_is_not_null) == std::pair{1.0 + 3.0, std::int64_t{2}});
+}
+
 TEST_CASE("write_meld_plan writes a Q6 of doubles that Meld runs", "[meld_plan_writer]")
 {
   q6 query;

@@ -544,8 +544,17 @@ class plan_builder {
 
   value emit(sirius::ast::unary_op const& op)
   {
-    if (op.op != sirius::ast::unary_op::kind::op_not) { refuse("Meld does not test for NULL"); }
-    return negated(emit(*op.child));
+    using kind = sirius::ast::unary_op::kind;
+    if (op.op == kind::op_not) { return negated(emit(*op.child)); }
+    if (op.op == kind::invalid) { throw internal_exception("a unary operator with no kind"); }
+    if (op.op == kind::op_try) { refuse("Meld does not support a TRY"); }
+    std::vector<value> args{emit(*op.child)};
+    return call(comparison_urn,
+                key_of(op.op == kind::op_is_null ? "is_null" : "is_not_null", args),
+                args,
+                logical_type::make(type_id::BOOLEAN),
+                nullptr,
+                /*null_safe=*/true);
   }
 
   value emit(sirius::ast::between const& range)
