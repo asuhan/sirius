@@ -357,6 +357,11 @@ class plan_builder {
 
   value comparison(sirius::comparison_type op, value left, value right)
   {
+    // Never NULL, as IS NOT DISTINCT FROM is not, so its negation.
+    if (op == sirius::comparison_type::distinct_from) {
+      return negated(
+        comparison(sirius::comparison_type::not_distinct_from, std::move(left), std::move(right)));
+    }
     if (is_float(left.type) || is_float(right.type)) {
       return float_comparison(op, std::move(left), std::move(right));
     }
@@ -375,7 +380,9 @@ class plan_builder {
       {sirius::comparison_type::not_distinct_from, "is_not_distinct_from"},
     };
     auto found = names.find(op);
-    if (found == names.end()) { refuse("Meld does not support IS DISTINCT FROM"); }
+    if (found == names.end()) {
+      throw internal_exception("a comparison of kind {} has no name", static_cast<int>(op));
+    }
     std::vector<value> args{std::move(left), std::move(right)};
     return call(comparison_urn,
                 key_of(found->second, args),
@@ -804,7 +811,8 @@ class plan_builder {
     using kind             = meld_chain::join_kind;
     auto const probe_width = probe.types.size();
     auto const build_width = build.types.size();
-    bool const right       = join.kind == kind::right || join.kind == kind::right_semi;
+    bool const right =
+      join.kind == kind::right || join.kind == kind::right_semi || join.kind == kind::right_anti;
     // Where the batch's fields and the build's stand among the pairs' fields.
     auto const probe_at = right ? build_width : 0;
     auto const build_at = right ? 0 : probe_width;
@@ -829,7 +837,7 @@ class plan_builder {
       auto const meld_kind =
         join.kind == kind::left || join.kind == kind::right        ? mlir::meld::JoinKind::Left
         : join.kind == kind::semi || join.kind == kind::right_semi ? mlir::meld::JoinKind::LeftSemi
-        : join.kind == kind::anti                                  ? mlir::meld::JoinKind::LeftAnti
+        : join.kind == kind::anti || join.kind == kind::right_anti ? mlir::meld::JoinKind::LeftAnti
                                                                    : mlir::meld::JoinKind::LeftMark;
       auto joined      = mlir::meld::JoinOp::create(_builder, _loc, meld_kind, first.ir, second.ir);
       matched          = joined;
@@ -871,9 +879,9 @@ class plan_builder {
       }
       joined_types.resize(probe_width);
     }
-    if (join.kind == kind::right_semi) {
+    if (join.kind == kind::right_semi || join.kind == kind::right_anti) {
       if (!join.probe_columns.empty()) {
-        refuse("a right semi join yields no column of the batch");
+        refuse("a right semi or anti join yields no column of the batch");
       }
       joined_types.resize(build_width);
     }

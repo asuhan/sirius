@@ -600,6 +600,15 @@ TEST_CASE_METHOD(MeldUnitsFixture,
           std::vector<std::string>{
             "it builds on the side it keeps and streams the other through, as Meld does not"});
   }
+  SECTION("a right anti join, which keeps the orders it builds on")
+  {
+    run_ok("SET max_build_probe_resident_bytes = 0;");
+    compare_in_meld(
+      "SELECT count(*), sum(o_limit) FROM orders "
+      "WHERE NOT EXISTS (SELECT 1 FROM lineitem WHERE l_orderkey = o_orderkey AND l_quantity > "
+      "30)");
+    CHECK(kinds_in_meld() == std::vector<std::string>{"in Meld"});
+  }
   SECTION("a semi join")
   {
     compare_in_meld(

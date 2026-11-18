@@ -51,6 +51,8 @@ struct meld_chain {
     right,
     /// Each row of the build batch in a pair, once.
     right_semi,
+    /// Each row of the build batch in none.
+    right_anti,
   };
 
   struct batch_join {
@@ -58,8 +60,8 @@ struct meld_chain {
     std::vector<sirius::logical_type> build_types;
     /// Each condition's left is over the batch and its right over the build batch.
     std::vector<sirius::join_condition const*> conditions;
-    /// The columns a join yields: these of the batch, of which a right semi join has none, then
-    /// these of the build batch, of which a semi, anti or mark join has none, and then a mark
+    /// The columns a join yields: these of the batch, of which a right semi or anti join has none,
+    /// then these of the build batch, of which a semi, anti or mark join has none, and then a mark
     /// join's mark.
     std::vector<std::uint32_t> probe_columns;
     std::vector<std::uint32_t> build_columns;

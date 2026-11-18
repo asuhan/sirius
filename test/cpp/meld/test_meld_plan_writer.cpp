@@ -1068,9 +1068,9 @@ TEST_CASE("write_meld_plan writes the joins beside the inner one that Meld runs"
 
   // The batch's x, and the build's y or the mark, of what @p kind yields on @p condition.
   auto run = [&](join_kind kind, sirius::join_condition const& condition) {
-    bool const yields_x = kind != join_kind::right_semi;
-    bool const yields_y =
-      kind == join_kind::left || kind == join_kind::right || kind == join_kind::right_semi;
+    bool const yields_x = kind != join_kind::right_semi && kind != join_kind::right_anti;
+    bool const yields_y = kind == join_kind::left || kind == join_kind::right ||
+                          kind == join_kind::right_semi || kind == join_kind::right_anti;
     sirius::meld::meld_chain chain;
     chain.input_types = {i64, f64};
     chain.join        = {kind,
@@ -1133,6 +1133,43 @@ TEST_CASE("write_meld_plan writes the joins beside the inner one that Meld runs"
                                                          {std::nullopt, 101.0},
                                                          {std::nullopt, 400.0},
                                                          {std::nullopt, 900.0}});
+  CHECK(run(join_kind::right_anti, equal) == rows{{std::nullopt, 500.0}, {std::nullopt, 900.0}});
+  CHECK(run(join_kind::right_anti, not_distinct) == rows{{std::nullopt, 500.0}});
+}
+
+TEST_CASE("write_meld_plan writes a join condition of IS DISTINCT FROM that Meld runs",
+          "[meld_plan_writer]")
+{
+  // The batch (k, x) against the build (k, y), on k = k AND x IS DISTINCT FROM y, which a NULL
+  // against a value holds of, where x <> y would be NULL.
+  auto const i64 = logical_type::make(type_id::BIGINT);
+  sirius::join_condition same_key{ref(0, i64), ref(0, i64), sirius::comparison_type::equal};
+  sirius::join_condition distinct{ref(1, i64), ref(1, i64), sirius::comparison_type::distinct_from};
+  auto probe_keys = longs({1, 1, 2, 3});
+  auto x          = longs({10, std::nullopt, 20, 30});
+  auto build_keys = longs({1, 1, 2, 3});
+  auto y          = longs({10, std::nullopt, std::nullopt, 30});
+  cudf::table_view batch({probe_keys->view(), x->view()});
+  cudf::table_view build({build_keys->view(), y->view()});
+
+  sirius::meld::meld_chain chain;
+  chain.input_types = {i64, i64};
+  chain.join        = {
+    sirius::meld::meld_chain::join_kind::semi, {i64, i64}, {&same_key, &distinct}, {1}, {}};
+  std::string why;
+  auto plan = sirius::meld::write_meld_plan(chain, why);
+  INFO(why);
+  REQUIRE(plan);
+  auto unit =
+    sirius::meld::meld_unit::check(plan->text, plan->column_names, plan->build_column_names, why);
+  INFO(plan->text);
+  INFO(why);
+  REQUIRE(unit);
+  auto answer =
+    unit->run(batch, build, cudf::get_default_stream(), cudf::get_current_device_resource_ref());
+  auto const kept = host_values<std::int64_t>(answer->view().column(0));
+  CHECK(std::multiset<std::optional<std::int64_t>>(kept.begin(), kept.end()) ==
+        std::multiset<std::optional<std::int64_t>>{10, std::nullopt, 20});
 }
 
 TEST_CASE("write_meld_plan does not hand Meld a join it would not hash", "[meld_plan_writer]")

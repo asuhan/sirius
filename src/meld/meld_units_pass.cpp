@@ -193,6 +193,7 @@ std::optional<meld_chain::batch_join> join_of(op::sirius_physical_hash_join cons
     case duckdb::JoinType::MARK: pairing.kind = kind::mark; break;
     case duckdb::JoinType::RIGHT: pairing.kind = kind::right; break;
     case duckdb::JoinType::RIGHT_SEMI: pairing.kind = kind::right_semi; break;
+    case duckdb::JoinType::RIGHT_ANTI: pairing.kind = kind::right_anti; break;
     default:
       why = "Meld does not support a " + duckdb::JoinTypeToString(join.join_type) + " join";
       return std::nullopt;
@@ -220,13 +221,13 @@ std::optional<meld_chain::batch_join> join_of(op::sirius_physical_hash_join cons
     pairing.conditions.push_back(&condition);
   }
   // A join names both sides' columns whether or not its kind yields them.
-  if (pairing.kind != kind::right_semi) {
+  if (pairing.kind != kind::right_semi && pairing.kind != kind::right_anti) {
     for (auto column : join.lhs_output_columns.col_idxs) {
       pairing.probe_columns.push_back(static_cast<std::uint32_t>(column));
     }
   }
   if (pairing.kind == kind::inner || pairing.kind == kind::left || pairing.kind == kind::right ||
-      pairing.kind == kind::right_semi) {
+      pairing.kind == kind::right_semi || pairing.kind == kind::right_anti) {
     for (auto column : join.rhs_output_columns.col_idxs) {
       pairing.build_columns.push_back(static_cast<std::uint32_t>(column));
     }
