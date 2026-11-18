@@ -401,8 +401,8 @@ bool is_scan(op::sirius_physical_operator const& op)
 struct chain {
   std::vector<op::sirius_physical_operator*> steps;
   /// What the unit reads the batches of: a table scan, a CTE's scan, a join or what passes on its
-  /// batches, a count join, the dynamic filter a join applies to one of these, or, for a unit
-  /// answering rows, the merge of an aggregate's partials.
+  /// batches, a count join, or, for a unit answering rows, the merge of an aggregate's partials, or
+  /// the dynamic filter a join applies to one of these.
   op::sirius_physical_operator* source = nullptr;
 };
 
@@ -422,14 +422,21 @@ bool is_merge(op::sirius_physical_operator const& op)
          op.type == SiriusPhysicalOperatorType::MERGE_AGGREGATE;
 }
 
-/// What @p op passes on the batches of to the operator above it, a CTE its second child's, or
-/// nothing.
-op::sirius_physical_operator* passes_on(op::sirius_physical_operator& op)
+/// Where @p op holds what it passes on the batches of to the operator above it, a CTE its second
+/// child, or nothing.
+duckdb::unique_ptr<op::sirius_physical_operator>* passed_on_holder(op::sirius_physical_operator& op)
 {
   if (op.type == SiriusPhysicalOperatorType::CTE && op.children.size() == 2) {
-    return op.children[1].get();
+    return &op.children[1];
   }
   return nullptr;
+}
+
+/// What @p op passes on the batches of to the operator above it, or nothing.
+op::sirius_physical_operator* passes_on(op::sirius_physical_operator& op)
+{
+  auto* holder = passed_on_holder(op);
+  return holder ? holder->get() : nullptr;
 }
 
 /// What makes the batches @p op passes on, @p op itself unless it passes on another's.
@@ -447,6 +454,18 @@ bool is_join(op::sirius_physical_operator const& op)
   return is_hash_join(op) || is_nested_loop_join(op);
 }
 
+/// Whether a unit can read the batches of @p op.
+bool readable(op::sirius_physical_operator& op, bool from_merges)
+{
+  if (op.type == SiriusPhysicalOperatorType::DYNAMIC_FILTER) {
+    return op.children.size() == 1 && plain(*op.children.front()) &&
+           readable(*op.children.front(), from_merges);
+  }
+  return is_scan(op) || is_join(rows_of(op)) ||
+         op.type == SiriusPhysicalOperatorType::DENSE_COUNT_JOIN ||
+         op.type == SiriusPhysicalOperatorType::CTE_SCAN || (from_merges && is_merge(op));
+}
+
 /// The filters and projections from @p top down to what a unit can read below them, or nothing
 /// where they end in something else. @p top may be what is read itself.
 std::optional<chain> chain_from(op::sirius_physical_operator& top, bool from_merges)
@@ -457,36 +476,47 @@ std::optional<chain> chain_from(op::sirius_physical_operator& top, bool from_mer
     found.steps.push_back(below);
     below = below->children.front().get();
   }
-  auto const dynamically_filtered = [](op::sirius_physical_operator& filtered) {
-    return plain(filtered) && (is_scan(filtered) || is_join(rows_of(filtered)));
-  };
-  bool const readable =
-    is_scan(*below) || is_join(rows_of(*below)) ||
-    below->type == SiriusPhysicalOperatorType::DENSE_COUNT_JOIN ||
-    below->type == SiriusPhysicalOperatorType::CTE_SCAN || (from_merges && is_merge(*below)) ||
-    (below->type == SiriusPhysicalOperatorType::DYNAMIC_FILTER && below->children.size() == 1 &&
-     dynamically_filtered(*below->children.front()));
-  if (!readable) { return std::nullopt; }
+  if (!readable(*below, from_merges)) { return std::nullopt; }
   std::reverse(found.steps.begin(), found.steps.end());
   found.source = below;
   return found;
 }
 
-/// The join under the filters and projections from @p top down, or making the rows a CTE there
-/// passes on, and those filters and projections, bottom up, or nothing where they end in
-/// something else.
-std::optional<chain> join_below(op::sirius_physical_operator& top)
+/// The filters and projections above a join, bottom up, and what passes on its batches between
+/// them.
+struct join_steps {
+  std::vector<op::sirius_physical_operator*> steps;
+  /// Where each step is held, in the same order.
+  std::vector<duckdb::unique_ptr<op::sirius_physical_operator>*> holders;
+  std::vector<op::sirius_physical_operator*> passing;
+  op::sirius_physical_operator* join = nullptr;
+};
+
+/// The join under the filters and projections from @p top down, through the CTEs passing on its
+/// batches between them, and those, or nothing where they end in something else. @p holder holds
+/// @p top, where anything does.
+std::optional<join_steps> join_below(op::sirius_physical_operator& top,
+                                     duckdb::unique_ptr<op::sirius_physical_operator>* holder)
 {
-  chain found;
+  join_steps found;
   auto* below = &top;
-  while (is_filter_or_projection(*below)) {
-    found.steps.push_back(below);
-    below = below->children.front().get();
+  while (true) {
+    if (is_filter_or_projection(*below)) {
+      found.steps.push_back(below);
+      found.holders.push_back(holder);
+      holder = &below->children.front();
+    } else if (auto* passed = passed_on_holder(*below)) {
+      found.passing.push_back(below);
+      holder = passed;
+    } else {
+      break;
+    }
+    below = holder->get();
   }
-  auto& join = rows_of(*below);
-  if (!is_join(join)) { return std::nullopt; }
+  if (!is_join(*below)) { return std::nullopt; }
   std::reverse(found.steps.begin(), found.steps.end());
-  found.source = &join;
+  std::reverse(found.holders.begin(), found.holders.end());
+  found.join = below;
   return found;
 }
 
@@ -606,8 +636,8 @@ void place_rows(duckdb::unique_ptr<op::sirius_physical_operator>& slot, pass_sta
 /// it.
 void place_root_rows(op::sirius_physical_operator& root, pass_state& state)
 {
-  if (auto joined = join_below(root)) {
-    state.refused[joined->source] = "Meld does not support a join whose rows go to the result";
+  if (auto joined = join_below(root, nullptr)) {
+    state.refused[joined->join] = "Meld does not support a join whose rows go to the result";
   }
   if (!is_filter_or_projection(root)) { return; }
   if (root.type != SiriusPhysicalOperatorType::PROJECTION) {
@@ -663,19 +693,18 @@ void give_unit(meld_nested_loop_join& join, std::unique_ptr<meld_unit> unit)
 /// What a join's unit answers: the rows of its steps, or the partials of the aggregate above them.
 enum class join_placement { refused, rows, partials };
 
-/// Hands @p join and @p steps, the filters and projections above it, bottom up, to Meld, where Meld
-/// takes them, to answer the rows the last of them keeps, or, where Meld takes them with them,
-/// @p partials, those of the grouped aggregate reading them, in @p alternate_types where it says.
-/// @p slot holds the last of them, and then holds the join.
+/// Hands @p join and @p found's steps to Meld, where Meld takes them, to answer the rows the last
+/// of them keeps, or, where Meld takes them with them, @p partials, those of the grouped aggregate
+/// reading them, in @p alternate_types where it says. Each step's holder then holds what it read.
 template <typename Join>
 join_placement place_join(Join& join,
-                          std::vector<op::sirius_physical_operator*> const& steps,
-                          duckdb::unique_ptr<op::sirius_physical_operator>& slot,
+                          join_steps const& found,
                           std::optional<partial_aggregate> partials,
                           std::vector<std::optional<cudf::data_type>> const& alternate_types,
                           pass_state& state)
 {
-  auto const what = op::SiriusPhysicalOperatorToString(join.type);
+  auto const& steps = found.steps;
+  auto const what   = op::SiriusPhysicalOperatorToString(join.type);
   std::string why;
   auto pairing = join_of(join, why);
   std::unique_ptr<meld_unit> unit;
@@ -715,9 +744,10 @@ join_placement place_join(Join& join,
   } else if (!steps.empty()) {
     join.types = steps.back()->types;
   }
-  if (!steps.empty()) {
-    auto taken = std::move(steps.front()->children.front());
-    slot       = std::move(taken);
+  // Bottom up, so that the holders of the steps still to go stay in the plan.
+  for (std::size_t i = 0; i < steps.size(); ++i) {
+    auto taken        = std::move(steps[i]->children.front());
+    *found.holders[i] = std::move(taken);
   }
   return placed;
 }
@@ -777,32 +807,28 @@ void place_input(op::sirius_physical_operator const& consumer,
                  pass_state& state)
 {
   if (!is_filter_or_projection(consumer)) {
-    if (auto joined = join_below(*slot)) {
-      auto& source = *joined->source;
+    if (auto joined = join_below(*slot, &slot)) {
+      auto& join = *joined->join;
       // Not through a CTE, which passes on the join's rows to others than the aggregate.
-      auto const* under =
-        joined->steps.empty() ? slot.get() : joined->steps.front()->children.front().get();
-      auto partials              = under == &source ? fusible_partial_of(consumer) : std::nullopt;
+      auto partials = joined->passing.empty() ? fusible_partial_of(consumer) : std::nullopt;
       auto const alternate_types = partials ? consumer.get_alternate_physical_types()
                                             : std::vector<std::optional<cudf::data_type>>{};
       auto placed                = join_placement::refused;
-      if (is_hash_join(source)) {
-        placed = place_join(static_cast<op::sirius_physical_hash_join&>(source),
-                            joined->steps,
-                            slot,
+      if (is_hash_join(join)) {
+        placed = place_join(static_cast<op::sirius_physical_hash_join&>(join),
+                            *joined,
                             std::move(partials),
                             alternate_types,
                             state);
-      } else if (auto* nested = dynamic_cast<meld_nested_loop_join*>(&source)) {
-        placed =
-          place_join(*nested, joined->steps, slot, std::move(partials), alternate_types, state);
+      } else if (auto* nested = dynamic_cast<meld_nested_loop_join*>(&join)) {
+        placed = place_join(*nested, *joined, std::move(partials), alternate_types, state);
       } else {
-        state.refused[&source] = planned_without_meld_units;
+        state.refused[&join] = planned_without_meld_units;
       }
       if (placed == join_placement::partials) { state.fused.insert(&consumer); }
       if (placed != join_placement::refused) {
-        for (auto* at = slot.get(); at != &source; at = passes_on(*at)) {
-          at->types = source.types;
+        for (auto* passing : joined->passing) {
+          passing->types = join.types;
         }
         return;
       }
