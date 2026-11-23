@@ -113,6 +113,7 @@ duckdb::unique_ptr<sirius::op::sirius_physical_hash_join> make_hash_join(
   join->mark_join_build_switch_ratio   = params.mark_join_build_switch_ratio;
   join->runtime_distinct_build_probe   = params.enable_runtime_distinct_build_probe;
   join->max_build_probe_resident_bytes = params.max_build_probe_resident_bytes;
+  join->set_whole_preserved_sides(options.whole_preserved_sides);
   return join;
 }
 
@@ -1264,7 +1265,8 @@ sirius_physical_plan_generator::plan_comparison_join(duckdb::LogicalComparisonJo
                                 .right_projection_map      = std::move(right_projection_map),
                                 .delim_types               = sirius::from_duckdb_vec(op.mark_types),
                                 .dynamic_filter_plan       = std::move(filter_plan),
-                                .dynamic_filter_stats_sink = stats});
+                                .dynamic_filter_stats_sink = stats,
+                                .whole_preserved_sides     = meld_units()});
     auto& hj  = *join;
     if (op.join_type == duckdb::JoinType::RIGHT_SEMI ||
         op.join_type == duckdb::JoinType::RIGHT_ANTI) {
@@ -1283,7 +1285,11 @@ sirius_physical_plan_generator::plan_comparison_join(duckdb::LogicalComparisonJo
                                                 op_params.avg_variable_column_bytes));
       auto const budget =
         sirius::memory::saturating_mul(num_gpus, op_params.max_build_probe_resident_bytes);
-      if (sirius::planner::kept_side_fits(kept_bytes, workers, budget)) {
+      if (meld_units()) {
+        SIRIUS_LOG_DEBUG(
+          "[sirius_plan_comparison_join] {} keeps the STANDARD build, the one Meld runs as a unit.",
+          duckdb::JoinTypeToString(op.join_type));
+      } else if (sirius::planner::kept_side_fits(kept_bytes, workers, budget)) {
         hj.set_kept_build_streaming(true);
         SIRIUS_LOG_DEBUG(
           "[sirius_plan_comparison_join] {} builds on its kept side and streams the probe (probe "

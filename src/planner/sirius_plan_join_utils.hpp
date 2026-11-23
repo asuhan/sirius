@@ -62,6 +62,8 @@ struct hash_join_options {
   duckdb::vector<sirius::logical_type> delim_types;
   sirius::op::dynamic_filter_publish_plan dynamic_filter_plan;
   sirius::op::dynamic_filter_stats* dynamic_filter_stats_sink = nullptr;
+  /// See sirius_physical_hash_join::set_whole_preserved_sides.
+  bool whole_preserved_sides = false;
 };
 
 /**

@@ -1093,7 +1093,7 @@ sirius_physical_plan_generator::create_plan(duckdb::LogicalAggregate& op)
     auto const& keys   = join.prepared_keys();
     bool const streams = duckdb::query_operator_options(context)->stream_right_joins;
     if (join.join_type == duckdb::JoinType::RIGHT && streams && !join.is_mixed_join() &&
-        keys.size() == 1 &&
+        !join.whole_preserved_sides() && keys.size() == 1 &&
         static_cast<std::size_t>(keys[0].left_index) == count_join->counted_key_idx &&
         static_cast<std::size_t>(keys[0].right_index) == count_join->preserved_key_idx) {
       // COUNT(*) counts an unmatched preserved row once; COUNT(col) does not.

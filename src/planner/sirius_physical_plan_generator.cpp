@@ -2107,9 +2107,10 @@ void wrap_join(sirius::op::sirius_physical_operator& join_op,
       std::ranges::any_of(hash_join.children[0]->types, [](sirius::logical_type const& type) {
         return type.id() == sirius::type_id::LIST || type.id() == sirius::type_id::STRUCT;
       });
-    bool const right_stream =
-      op_params.stream_right_joins && hash_join.join_type == duckdb::JoinType::RIGHT &&
-      !hash_join.is_mixed_join() && (hash_join.build_counts().has_value() || !nested_probe);
+    bool const right_stream = op_params.stream_right_joins &&
+                              hash_join.join_type == duckdb::JoinType::RIGHT &&
+                              !hash_join.is_mixed_join() && !hash_join.whole_preserved_sides() &&
+                              (hash_join.build_counts().has_value() || !nested_probe);
     hash_join.set_right_may_stream(right_stream);
     if (hash_join.build_counts() && !right_stream) {
       throw std::logic_error("a hash join counting its build matches must stream its probe");

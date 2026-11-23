@@ -438,8 +438,13 @@ sirius_physical_plan_generator::plan_except_intersect(duckdb::LogicalSetOperatio
   require_planned_schema(right->get_types(), op.types, name + " input 1");
 
   // Default options retain all columns and publish no dynamic filters for NULL-equal keys.
-  auto join = make_hash_join(
-    op, std::move(left), std::move(right), std::move(conditions), set_op.join_type, op_params);
+  auto join = make_hash_join(op,
+                             std::move(left),
+                             std::move(right),
+                             std::move(conditions),
+                             set_op.join_type,
+                             op_params,
+                             {.whole_preserved_sides = meld_units()});
   D_ASSERT(set_operation_deduplicates(op));
   return plan_full_row_dedup(std::move(join), op.estimated_cardinality);
 }

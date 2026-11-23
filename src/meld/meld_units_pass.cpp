@@ -198,9 +198,13 @@ std::optional<meld_chain::batch_join> join_of(op::sirius_physical_hash_join cons
       why = "Meld does not support a " + duckdb::JoinTypeToString(join.join_type) + " join";
       return std::nullopt;
   }
-  // In BUILD_PROBE such a join runs its kept-build path rather than a unit.
   if (join.kept_build_streaming()) {
-    why = "it builds on the side it keeps and streams the other through, as Meld does not";
+    throw internal_exception("the planner chose a kept build for a {} join under meld_units",
+                             duckdb::JoinTypeToString(join.join_type));
+  }
+  // The planner keeps such a join from recording under meld_units (whole_preserved_sides).
+  if (join.can_record_matches() || join.right_may_stream()) {
+    why = "it records which rows of a side it keeps matched across batches, as Meld does not";
     return std::nullopt;
   }
   // A MARK mixing null-safe keys with another is a correlated IN, ANY or ALL, whose NULL rule
@@ -944,9 +948,9 @@ void add_meld_units_option(duckdb::DBConfig& config)
 {
   config.AddExtensionOption(
     "meld_units",
-    "Hand an aggregate, grouped or not, or the rows a partition, sort or the result reads, and the "
-    "filters and projections between it and its scan to Meld, which runs them as one unit over "
-    "each batch on the GPU, where Meld takes them. Off by default",
+    "Hand an aggregate, grouped or not, a join, or the rows a partition, sort or the result reads, "
+    "and the filters and projections between it and what it reads to Meld, which runs them as one "
+    "unit over each batch on the GPU, where Meld takes them. Off by default",
     duckdb::LogicalType::BOOLEAN,
     duckdb::Value::BOOLEAN(false));
 }
