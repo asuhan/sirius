@@ -349,17 +349,11 @@ class plan_builder {
     return running;
   }
 
-  value negated(value condition)
-  {
-    return call(
-      boolean_urn, "not:bool", {std::move(condition)}, logical_type::make(type_id::BOOLEAN));
-  }
-
   value comparison(sirius::comparison_type op, value left, value right)
   {
     // Never NULL, as IS NOT DISTINCT FROM is not, so its negation.
     if (op == sirius::comparison_type::distinct_from) {
-      return negated(
+      return negate(
         comparison(sirius::comparison_type::not_distinct_from, std::move(left), std::move(right)));
     }
     if (is_float(left.type) || is_float(right.type)) {
@@ -545,7 +539,7 @@ class plan_builder {
   value emit(sirius::ast::unary_op const& op)
   {
     using kind = sirius::ast::unary_op::kind;
-    if (op.op == kind::op_not) { return negated(emit(*op.child)); }
+    if (op.op == kind::op_not) { return negate(emit(*op.child)); }
     if (op.op == kind::invalid) { throw internal_exception("a unary operator with no kind"); }
     if (op.op == kind::op_try) { refuse("Meld does not support a TRY"); }
     std::vector<value> args{emit(*op.child)};
@@ -591,7 +585,7 @@ class plan_builder {
       equalities.push_back(comparison(sirius::comparison_type::equal, probe, emit(*listed)));
     }
     auto any = logical("or", equalities);
-    return list.negated ? negated(std::move(any)) : any;
+    return list.negated ? negate(std::move(any)) : any;
   }
 
   /// A block of a CASE's conditional, a WHEN's condition or a branch, and the value it yields.
@@ -699,7 +693,7 @@ class plan_builder {
       }
       switch (id) {
         case sirius::function_id::like: return string_call("like", args);
-        case sirius::function_id::not_like: return negated(string_call("like", args));
+        case sirius::function_id::not_like: return negate(string_call("like", args));
         case sirius::function_id::contains: return string_call("contains", args);
         case sirius::function_id::prefix: return string_call("starts_with", args);
         case sirius::function_id::suffix: return string_call("ends_with", args);
